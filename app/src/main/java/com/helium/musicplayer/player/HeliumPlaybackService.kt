@@ -194,7 +194,7 @@ class HeliumPlaybackService : MediaLibraryService() {
         super.onCreate()
         val app = application as HeliumApplication
         val okHttpFactory = OkHttpDataSource.Factory(app.container.streamHttpClient)
-            .setUserAgent("HeliumMusicPlayer/0.10.0")
+            .setUserAgent("HeliumMusicPlayer/0.10.1")
         val upstreamFactory = DefaultDataSource.Factory(this, okHttpFactory)
         val cacheDataSourceFactory = CacheDataSource.Factory()
             .setCache(app.container.audioCacheManager.getOrCreateCache())
