@@ -171,7 +171,7 @@ class ServerConfigStore(private val context: Context) {
         } ?: CornerStyle.SUBTLE
         val rawOrder = decodeStringList(prefs[Keys.HOME_SECTION_ORDER_JSON])
             .mapNotNull { name -> runCatching { HomeSectionKind.valueOf(name) }.getOrNull() }
-        val homeSectionOrder = (rawOrder + HomeSectionKind.entries).distinct()
+        val homeSectionOrder = (listOf(HomeSectionKind.HERO) + rawOrder + HomeSectionKind.entries).distinct()
         val hiddenHomeSections = decodeStringList(prefs[Keys.HIDDEN_HOME_SECTIONS_JSON])
             .mapNotNull { name -> runCatching { HomeSectionKind.valueOf(name) }.getOrNull() }
             .toSet()

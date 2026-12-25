@@ -1180,26 +1180,26 @@ fun SettingsScreen(
                                         )
                                     }
                                     IconButton(
-                                        enabled = idx > 0,
+                                        enabled = idx > 1,
                                         onClick = { onMoveHomeSection(idx, idx - 1) },
                                         modifier = Modifier.size(32.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.ArrowUpward,
                                             contentDescription = "上移",
-                                            tint = if (idx > 0) SaltTheme.colors.text else SaltTheme.colors.subText.copy(alpha = 0.25f),
+                                            tint = if (idx > 1) SaltTheme.colors.text else SaltTheme.colors.subText.copy(alpha = 0.25f),
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
                                     IconButton(
-                                        enabled = idx < preferences.homeSectionOrder.lastIndex,
+                                        enabled = idx > 0 && idx < preferences.homeSectionOrder.lastIndex,
                                         onClick = { onMoveHomeSection(idx, idx + 1) },
                                         modifier = Modifier.size(32.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.ArrowDownward,
                                             contentDescription = "下移",
-                                            tint = if (idx < preferences.homeSectionOrder.lastIndex) SaltTheme.colors.text else SaltTheme.colors.subText.copy(alpha = 0.25f),
+                                            tint = if (idx > 0 && idx < preferences.homeSectionOrder.lastIndex) SaltTheme.colors.text else SaltTheme.colors.subText.copy(alpha = 0.25f),
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }

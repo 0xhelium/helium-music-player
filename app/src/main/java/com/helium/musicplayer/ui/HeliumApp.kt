@@ -10,7 +10,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -85,6 +84,8 @@ import com.helium.musicplayer.ui.components.formatFileSize
 import com.helium.musicplayer.ui.screens.AlbumDetailScreen
 import com.helium.musicplayer.ui.screens.ArtistDetailScreen
 import com.helium.musicplayer.ui.screens.HomeScreen
+import com.helium.musicplayer.ui.screens.Rediscovery
+import com.helium.musicplayer.ui.screens.RediscoveryScreen
 import com.helium.musicplayer.ui.screens.LibraryScreen
 import com.helium.musicplayer.ui.screens.NowPlayingScreen
 import com.helium.musicplayer.ui.screens.OfflineCenterScreen
@@ -115,6 +116,7 @@ private sealed interface SubRoute {
     data object Settings : SubRoute
     data object OfflineCenter : SubRoute
     data object RecentPlays : SubRoute
+    class Bucket(val kind: Rediscovery, val songs: List<com.helium.musicplayer.core.model.Track>) : SubRoute
     data class AlbumDetail(val album: com.helium.musicplayer.core.model.Album) : SubRoute
     data class ArtistDetail(val artist: com.helium.musicplayer.core.model.Artist) : SubRoute
     data class PlaylistDetail(val playlist: com.helium.musicplayer.core.model.Playlist) : SubRoute
@@ -153,6 +155,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
     val activeMixKind by viewModel.activeMixKind.collectAsStateWithLifecycle()
     val isOfflineOrDisconnected = preferences.offlineModeEnabled || !networkStatus.isOnline
 
+    val homeListState = androidx.compose.foundation.lazy.rememberLazyListState()
     val mainPagerState = rememberPagerState(initialPage = 0, pageCount = { MainTab.entries.size })
     var subRouteStack by remember { mutableStateOf<List<SubRoute>>(emptyList()) }
     var showTools by remember { mutableStateOf(false) }
@@ -362,6 +365,25 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                     ) { route ->
                         if (route != null) {
                             when (route) {
+                                is SubRoute.Bucket -> {
+                                    // Keep the chosen list stable as listening history changes.
+                                    val songs = remember(route, libraryState.tracks) {
+                                        val latest = libraryState.tracks.associateBy { it.id }
+                                        route.songs.map { latest[it.id] ?: it }
+                                    }
+                                    RediscoveryScreen(
+                                        bucket = route.kind, tracks = songs,
+                                        currentId = playbackState.currentTrack?.id, playing = playbackState.isPlaying,
+                                        onBack = { popRoute() },
+                                        onSave = { viewModel.saveBucketAsPlaylist(route.kind.title, songs) },
+                                        onPlay = { queue, index ->
+                                            viewModel.recordRediscoveryPlayed(route.kind.key, route.kind.title, songs.size)
+                                            viewModel.playTracks(queue, index)
+                                        },
+                                        onStar = viewModel::toggleStarred, onNext = viewModel::playNext,
+                                        onQueue = viewModel::addToQueue, onPlaylist = { playlistPickerTrack = it }
+                                    )
+                                }
                                 SubRoute.Search -> SearchScreen(
                                     state = searchState,
                                     searchHistory = preferences.searchHistory,
@@ -623,7 +645,8 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                             dismissedNowPlayingByGesture = false
                                             showNowPlaying = true
                                         },
-                                        onTools = { showTools = true },
+                                        listState = homeListState,
+                                        onBucket = { kind, songs -> pushRoute(SubRoute.Bucket(kind, songs)) },
                                         preferences = preferences,
                                         libraryState = libraryState,
                                         dashboardState = homeDashboardState,
@@ -654,11 +677,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                         onOpenAiPlaylist = { showAiPlaylistSheet = true },
                                         onGenerateAiInsight = { viewModel.generateAiListeningInsight() },
                                         onOpenMonthlyReport = { showMonthlyReport = true },
-                                        onSaveBucketAsPlaylist = { title, tracks ->
-                                            viewModel.saveBucketAsPlaylist(title, tracks)
-                                        },
                                         onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
-                                        onToggleStar = { viewModel.toggleStarred(it) },
                                         onOpenAlbum = { album ->
                                             viewModel.openAlbum(album)
                                             pushRoute(SubRoute.AlbumDetail(album))
@@ -726,7 +745,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     MainTab.PLAYLISTS -> PlaylistsTabScreen(
                                         playlists = libraryState.playlists,
                                         writableSources = viewModel.getWritablePlaylistSources(),
-                                        hasDeepSeekConfigured = preferences.hasDeepSeekConfigured,
+                                        onTools = { showTools = true },
                                         activeMixKind = activeMixKind,
                                         isPlaying = playbackState.isPlaying,
                                         hasActiveTrack = playbackState.currentTrack != null,

@@ -1,7 +1,6 @@
 package com.helium.musicplayer.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,17 +18,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,21 +34,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.helium.musicplayer.core.model.Playlist
 import com.helium.musicplayer.data.MixKind
-import com.helium.musicplayer.ui.components.AnimatedPlayingIndicator
 import com.helium.musicplayer.ui.components.CoverArt
 import com.helium.musicplayer.ui.components.FilterPill
 import com.helium.musicplayer.ui.components.SourceChipBadge
 import com.helium.musicplayer.ui.theme.LocalHeliumCorners
-import com.helium.musicplayer.ui.theme.bouncyClickable
 import com.moriafly.salt.ui.ItemDivider
 import com.moriafly.salt.ui.ItemEdit
 import com.moriafly.salt.ui.ItemOuterTitle
@@ -68,7 +56,7 @@ import com.moriafly.salt.ui.UnstableSaltUiApi
 fun PlaylistsTabScreen(
     playlists: List<Playlist>,
     writableSources: List<Pair<String, String>>,
-    hasDeepSeekConfigured: Boolean,
+    onTools: () -> Unit,
     activeMixKind: MixKind? = null,
     isPlaying: Boolean = false,
     hasActiveTrack: Boolean = false,
@@ -141,120 +129,9 @@ fun PlaylistsTabScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 96.dp)
         ) {
-            item { ItemOuterTitle(text = "智能混音与 AI 策展") }
+            item { ItemOuterTitle(text = "混音与智能歌单") }
             item {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    item {
-                        Column(
-                            modifier = Modifier
-                                .width(152.dp)
-                                .bouncyClickable(onClick = onOpenAiPlaylist)
-                                .clip(cardShape)
-                                .background(SaltTheme.colors.subBackground)
-                                .border(Dp.Hairline, SaltTheme.colors.stroke, cardShape)
-                                .padding(12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF7C3AED)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = "AI 智能歌单",
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp,
-                                color = SaltTheme.colors.text
-                            )
-                            Text(
-                                text = if (hasDeepSeekConfigured) "DeepSeek 按常听/场景生成" else "点击配置 DeepSeek API",
-                                color = SaltTheme.colors.subText,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    val mixItems = listOf(
-                        Triple(MixKind.FREQUENT_HITS, Icons.Rounded.LocalFireDepartment, Color(0xFF8A731F)),
-                        Triple(MixKind.FAVORITE_MIX, Icons.Rounded.Favorite, Color(0xFFB82B36)),
-                        Triple(MixKind.RECENT_MIX, Icons.Rounded.AutoAwesome, Color(0xFF3E6B52)),
-                        Triple(MixKind.RANDOM_ROAM, Icons.Rounded.Shuffle, Color(0xFF5D6B9E))
-                    )
-                    items(mixItems) { (kind, icon, color) ->
-                        val isActiveMix = activeMixKind == kind && hasActiveTrack
-                        Column(
-                            modifier = Modifier
-                                .width(138.dp)
-                                .bouncyClickable { onPlayMix(kind) }
-                                .clip(cardShape)
-                                .background(
-                                    if (isActiveMix) SaltTheme.colors.highlight.copy(alpha = 0.10f)
-                                    else SaltTheme.colors.subBackground
-                                )
-                                .border(
-                                    width = if (isActiveMix) 1.2.dp else Dp.Hairline,
-                                    color = if (isActiveMix) SaltTheme.colors.highlight else SaltTheme.colors.stroke,
-                                    shape = cardShape
-                                )
-                                .padding(12.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(CircleShape)
-                                        .background(color),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = icon,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(17.dp)
-                                    )
-                                }
-                                if (isActiveMix) {
-                                    AnimatedPlayingIndicator(
-                                        isPlaying = isPlaying,
-                                        tint = SaltTheme.colors.highlight,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = kind.title,
-                                fontWeight = if (isActiveMix) FontWeight.Bold else FontWeight.SemiBold,
-                                fontSize = 14.sp,
-                                color = if (isActiveMix) SaltTheme.colors.highlight else SaltTheme.colors.text
-                            )
-                            Text(
-                                kind.subtitle,
-                                color = SaltTheme.colors.subText,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
+                MixGrid(activeMixKind.takeIf { hasActiveTrack }, isPlaying, onPlayMix, onOpenAiPlaylist, onTools)
             }
 
             item { ItemOuterTitle(text = "在线歌单 (${playlists.size})") }

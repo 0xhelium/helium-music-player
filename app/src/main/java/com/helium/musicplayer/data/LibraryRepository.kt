@@ -22,7 +22,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import okhttp3.OkHttpClient
-import java.io.File
 
 data class PagedLoadResult<T>(
     val items: List<T> = emptyList(),
@@ -43,6 +42,7 @@ data class LibrarySnapshot(
     val totalPlaylistCount: Int = 0,
     val hasMoreTracks: Boolean = false,
     val hasMoreAlbums: Boolean = false,
+    val trackTotalsBySource: Map<String, Int> = emptyMap(),
     val trackOffsetsBySource: Map<String, Int> = emptyMap(),
     val albumOffsetsBySource: Map<String, Int> = emptyMap(),
     val errors: List<String> = emptyList()
@@ -169,13 +169,14 @@ class LibraryRepository(
                 val playlistsRes = playlistsDeferred.await()
                 val starredRes = starredDeferred.await()
 
-                val tracks = if (tracksRes.isSuccess) {
+                val rawTracks = if (tracksRes.isSuccess) {
                     tracksRes.getOrDefault(emptyList()).applyOfflinePaths(offlineMap)
                 } else {
                     cacheDao?.getTracks(listOf(source.sourceId))
                         .orEmpty()
                         .map { it.toDomain(offlineMap) }
                 }
+                val tracks = rawTracks.distinctBy { it.id }
                 val albums = if (albumsRes.isSuccess) {
                     albumsRes.getOrDefault(emptyList())
                 } else {
@@ -209,7 +210,7 @@ class LibraryRepository(
                 // Update Room cache when fetch succeeded
                 cacheDao?.let { dao ->
                     val now = System.currentTimeMillis()
-                    if (tracksRes.isSuccess) {
+                    if (tracksRes.isSuccess && (tracks.isNotEmpty() || (exactCounts?.tracks ?: 0) == 0)) {
                         dao.deleteTracksForSource(source.sourceId)
                         if (tracks.isNotEmpty()) dao.upsertTracks(tracks.map { it.toCachedEntity(now) })
                     }
@@ -238,7 +239,7 @@ class LibraryRepository(
                 val totalPlaylists = maxOf(exactCounts?.playlists ?: 0, playlists.size)
 
                 val sourceHasMoreTracks = tracksRes.isSuccess &&
-                    (tracks.size >= TRACK_PAGE_SIZE || totalTracks > tracks.size)
+                    (rawTracks.size >= TRACK_PAGE_SIZE || totalTracks > tracks.size)
                 val sourceHasMoreAlbums = albumsRes.isSuccess &&
                     (albums.size >= ALBUM_PAGE_SIZE || totalAlbums > albums.size)
 
@@ -254,7 +255,8 @@ class LibraryRepository(
                     totalPlaylistCount = totalPlaylists,
                     hasMoreTracks = sourceHasMoreTracks,
                     hasMoreAlbums = sourceHasMoreAlbums,
-                    trackOffsetsBySource = if (sourceHasMoreTracks) mapOf(source.sourceId to TRACK_PAGE_SIZE) else emptyMap(),
+                    trackTotalsBySource = mapOf(source.sourceId to (exactCounts?.tracks ?: 0)),
+                    trackOffsetsBySource = if (sourceHasMoreTracks) mapOf(source.sourceId to rawTracks.size) else emptyMap(),
                     albumOffsetsBySource = if (sourceHasMoreAlbums) mapOf(source.sourceId to ALBUM_PAGE_SIZE) else emptyMap(),
                     errors = sourceErrors
                 )
@@ -273,6 +275,7 @@ class LibraryRepository(
             totalPlaylistCount = perSourceResults.sumOf { it.totalPlaylistCount },
             hasMoreTracks = perSourceResults.any { it.hasMoreTracks },
             hasMoreAlbums = perSourceResults.any { it.hasMoreAlbums },
+            trackTotalsBySource = perSourceResults.flatMap { it.trackTotalsBySource.entries }.associate { it.toPair() },
             trackOffsetsBySource = perSourceResults.fold(emptyMap()) { acc, r -> acc + r.trackOffsetsBySource },
             albumOffsetsBySource = perSourceResults.fold(emptyMap()) { acc, r -> acc + r.albumOffsetsBySource },
             errors = perSourceResults.flatMap { it.errors }.distinct()
@@ -284,7 +287,9 @@ class LibraryRepository(
         localEnabled: Boolean,
         sourceFilter: String,
         offset: Int,
-        offsetsBySource: Map<String, Int> = emptyMap()
+        offsetsBySource: Map<String, Int> = emptyMap(),
+        totalsBySource: Map<String, Int> = emptyMap(),
+        loaded: List<Track> = emptyList()
     ): PagedLoadResult<Track> = coroutineScope {
         val sources = resolveSources(servers, localEnabled, sourceFilter)
         val offlineMap = offlineDownloadManager?.getOfflinePathMap().orEmpty()
@@ -307,10 +312,25 @@ class LibraryRepository(
 
         for ((src, srcOffset, res) in perSource) {
             if (res.isSuccess) {
-                val batch = res.getOrDefault(emptyList()).applyOfflinePaths(offlineMap)
-                merged += batch
-                if (batch.size >= TRACK_PAGE_SIZE) {
-                    nextOffsets[src.sourceId] = srcOffset + TRACK_PAGE_SIZE
+                val batch = res.getOrThrow().applyOfflinePaths(offlineMap)
+                val known = loaded.asSequence().filter { it.sourceId == src.sourceId }.mapTo(hashSetOf()) { it.id }
+                val fresh = batch.filter { known.add(it.id) }
+                merged += fresh
+                val expected = totalsBySource[src.sourceId] ?: 0
+                val incomplete = expected > known.size
+                if (fresh.isNotEmpty() && (batch.size >= TRACK_PAGE_SIZE || incomplete)) {
+                    nextOffsets[src.sourceId] = srcOffset + batch.size
+                } else if (incomplete) {
+                    if (src is NavidromeMusicSource) {
+                        val repaired = runCatching { src.missingTracks(known, expected) }
+                            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                            .getOrDefault(emptyList())
+                        merged += repaired.applyOfflinePaths(offlineMap)
+                        known.addAll(repaired.map { it.id })
+                    }
+                    if (known.size < expected) {
+                        errors += "${src.displayName} 仅返回 ${known.size}/$expected 首，请重新同步或检查服务器统计"
+                    }
                 }
             } else {
                 // Keep failed source at its current offset so a transient network drop never truncates or skips pages

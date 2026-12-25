@@ -66,6 +66,7 @@ data class LibraryUiState(
     val hasMoreAlbums: Boolean = false,
     val tracksOffset: Int = 0,
     val albumsOffset: Int = 0,
+    val trackTotalsBySource: Map<String, Int> = emptyMap(),
     val trackOffsetsBySource: Map<String, Int> = emptyMap(),
     val albumOffsetsBySource: Map<String, Int> = emptyMap(),
     val errors: List<String> = emptyList()
@@ -645,6 +646,7 @@ class HeliumViewModel(
         loadMoreTracksJob?.cancel()
         loadMoreAlbumsJob?.cancel()
         val generation = ++libraryLoadGeneration
+        _libraryState.update { it.copy(hasMoreTracks = false, isLoadingMoreTracks = false, trackOffsetsBySource = emptyMap()) }
         val sourceChanged = lastLoadedSourceFilter != null && lastLoadedSourceFilter != prefs.selectedSourceFilter
         lastLoadedSourceFilter = prefs.selectedSourceFilter
 
@@ -780,12 +782,13 @@ class HeliumViewModel(
                     totalArtistCount = maxOf(snapshot.totalArtistCount, loadedArtists.size),
                     totalPlaylistCount = maxOf(snapshot.totalPlaylistCount, loadedPlaylists.size),
                     isLoading = false,
-                    isLoadingMoreTracks = false,
+                    isLoadingMoreTracks = snapshot.hasMoreTracks,
                     isLoadingMoreAlbums = false,
                     hasMoreTracks = snapshot.hasMoreTracks,
                     hasMoreAlbums = snapshot.hasMoreAlbums,
                     tracksOffset = LibraryRepository.TRACK_PAGE_SIZE,
                     albumsOffset = LibraryRepository.ALBUM_PAGE_SIZE,
+                    trackTotalsBySource = snapshot.trackTotalsBySource,
                     trackOffsetsBySource = snapshot.trackOffsetsBySource,
                     albumOffsetsBySource = snapshot.albumOffsetsBySource,
                     errors = snapshot.errors
@@ -803,88 +806,60 @@ class HeliumViewModel(
                     if (playlist.id in preferences.value.autoOfflinePlaylists) syncOfflinePlaylist(playlist, songs)
                 }
             }
-            if (snapshot.hasMoreTracks && loadedTracks.isNotEmpty()) {
-                var offset = LibraryRepository.TRACK_PAGE_SIZE
-                var offsetsBySource = snapshot.trackOffsetsBySource
-                val maxAutoSync = 5000
-                while (offset < maxAutoSync && offsetsBySource.isNotEmpty()) {
-                    if (generation != libraryLoadGeneration) return@launch
-                    val pageResult = libraryRepository.loadMoreTracks(
-                        servers = prefs.servers,
-                        localEnabled = prefs.localEnabled,
-                        sourceFilter = prefs.selectedSourceFilter,
-                        offset = offset,
-                        offsetsBySource = offsetsBySource
-                    )
-                    if (generation != libraryLoadGeneration) return@launch
-                    offsetsBySource = pageResult.nextOffsetsBySource
-                    if (pageResult.items.isEmpty()) {
-                        // Only mark exhausted when there were NO errors; on transient failure preserve hasMoreTracks & offsets for retry
-                        if (pageResult.errors.isEmpty()) {
-                            _libraryState.update {
-                                it.copy(hasMoreTracks = false, trackOffsetsBySource = emptyMap())
-                            }
-                        } else {
-                            _libraryState.update {
-                                it.copy(
-                                    hasMoreTracks = pageResult.hasMore,
-                                    trackOffsetsBySource = offsetsBySource
-                                )
-                            }
-                        }
-                        break
-                    }
-                    offset += LibraryRepository.TRACK_PAGE_SIZE
-                    _libraryState.update { state ->
-                        val merged = (state.tracks + pageResult.items).distinctBy { it.id }
-                        playbackController.updateCatalogSnapshot(merged)
-                        state.copy(
-                            tracks = merged,
-                            totalTrackCount = maxOf(state.totalTrackCount, merged.size),
-                            hasMoreTracks = pageResult.hasMore,
-                            tracksOffset = offset,
-                            trackOffsetsBySource = offsetsBySource
-                        )
-                    }
-                    if (!pageResult.hasMore) break
-                    if (pageResult.errors.isNotEmpty()) break
-                }
-            }
+            if (snapshot.hasMoreTracks) fetchTrackPages(prefs, generation, automatic = true)
         }
     }
 
     fun loadMoreTracks() {
         val cur = _libraryState.value
-        if (cur.isLoadingMoreTracks || !cur.hasMoreTracks) return
+        if (cur.isLoading || cur.isLoadingMoreTracks || !cur.hasMoreTracks) return
         val generation = libraryLoadGeneration
-        loadMoreTracksJob?.cancel()
+        _libraryState.update { it.copy(isLoadingMoreTracks = true) }
         loadMoreTracksJob = viewModelScope.launch {
-            _libraryState.update { it.copy(isLoadingMoreTracks = true) }
-            val prefs = preferences.value
-            val pageResult = libraryRepository.loadMoreTracks(
-                servers = prefs.servers,
-                localEnabled = prefs.localEnabled,
-                sourceFilter = prefs.selectedSourceFilter,
-                offset = cur.tracksOffset,
-                offsetsBySource = cur.trackOffsetsBySource
-            )
-            if (generation != libraryLoadGeneration) return@launch
-            if (pageResult.items.isEmpty() && pageResult.errors.isNotEmpty()) {
-                showBanner("加载更多失败，可稍后重试：${pageResult.errors.first()}")
-            }
-            _libraryState.update { state ->
-                val merged = (state.tracks + pageResult.items).distinctBy { it.id }
-                playbackController.updateCatalogSnapshot(merged)
-                state.copy(
-                    tracks = merged,
-                    totalTrackCount = maxOf(state.totalTrackCount, merged.size),
-                    isLoadingMoreTracks = false,
-                    hasMoreTracks = pageResult.hasMore,
-                    tracksOffset = if (pageResult.items.isNotEmpty()) {
-                        state.tracksOffset + LibraryRepository.TRACK_PAGE_SIZE
-                    } else state.tracksOffset,
-                    trackOffsetsBySource = pageResult.nextOffsetsBySource
+            fetchTrackPages(preferences.value, generation, automatic = false)
+        }
+    }
+
+    private suspend fun fetchTrackPages(prefs: AppPreferences, generation: Long, automatic: Boolean) {
+        try {
+            while (generation == libraryLoadGeneration) {
+                val cur = _libraryState.value
+                if (!cur.hasMoreTracks || cur.trackOffsetsBySource.isEmpty()) break
+                val offsets = if (automatic) cur.trackOffsetsBySource.filterValues { it < 5000 }
+                    else cur.trackOffsetsBySource
+                if (offsets.isEmpty()) break
+                val page = libraryRepository.loadMoreTracks(
+                    servers = prefs.servers,
+                    localEnabled = prefs.localEnabled,
+                    sourceFilter = prefs.selectedSourceFilter,
+                    offset = cur.tracksOffset,
+                    offsetsBySource = offsets,
+                    totalsBySource = cur.trackTotalsBySource,
+                    loaded = cur.tracks
                 )
+                if (generation != libraryLoadGeneration) return
+                val pending = (cur.trackOffsetsBySource - offsets.keys) + page.nextOffsetsBySource
+                _libraryState.update { state ->
+                    val merged = state.tracks + page.items
+                    state.copy(
+                        tracks = merged,
+                        totalTrackCount = maxOf(state.totalTrackCount, merged.size),
+                        hasMoreTracks = pending.isNotEmpty(),
+                        tracksOffset = pending.values.minOrNull() ?: merged.size,
+                        trackOffsetsBySource = pending
+                    )
+                }
+                playbackController.updateCatalogSnapshot(_libraryState.value.tracks)
+                if (page.errors.isNotEmpty()) {
+                    showBanner(page.errors.first())
+                    break
+                }
+                if (!automatic || page.items.isEmpty()) break
+            }
+        } finally {
+            if (generation == libraryLoadGeneration) {
+                _libraryState.update { it.copy(isLoadingMoreTracks = false) }
+                refreshCacheSize()
             }
         }
     }

@@ -7,6 +7,11 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.Call
@@ -189,6 +194,30 @@ class SubsonicApiClient(
                 null
             }
         }.getOrNull()
+    }
+
+    // Only reconcile an incomplete search3 result, using the same endpoint as the native count.
+    internal suspend fun nativeSongs(offset: Int, limit: Int): List<SongDto> {
+        val cfg = effectiveConfig()
+        val base = cfg.baseUrl.trim().trimEnd('/')
+        val token = cachedNavidromeJwt
+            ?: loginNavidromeJwt(base, cfg.username, cfg.password)?.also { cachedNavidromeJwt = it }
+            ?: return emptyList()
+        val request = Request.Builder()
+            .url("$base/api/song?_start=$offset&_end=${offset + limit}&_sort=id&_order=ASC")
+            .header("x-nd-authorization", "Bearer $token")
+            .build()
+        val body = httpClient.newCall(request).awaitBody()
+        return json.parseToJsonElement(body).jsonArray.map { element ->
+            val fields = element.jsonObject.toMutableMap()
+            val seconds = fields["duration"]?.jsonPrimitive?.content?.toDoubleOrNull()
+            fields["duration"] = JsonPrimitive(seconds?.toLong() ?: 0L)
+            if (fields.remove("starred")?.jsonPrimitive?.content == "true") {
+                fields["starred"] = JsonPrimitive("true")
+            }
+            fields.remove("replayGain")
+            json.decodeFromJsonElement(SongDto.serializer(), JsonObject(fields))
+        }
     }
 
     suspend fun getAlbumList2(

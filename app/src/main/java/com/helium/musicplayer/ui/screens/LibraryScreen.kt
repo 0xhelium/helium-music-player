@@ -142,6 +142,7 @@ fun LibraryScreen(
     onAddServer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var locateRequest by remember { mutableStateOf(0) }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -170,6 +171,11 @@ fun LibraryScreen(
                     color = SaltTheme.colors.subText,
                     style = SaltTheme.textStyles.sub
                 )
+            }
+            if (currentTrackId != null && libraryState.selectedTab in listOf(LibraryTab.TRACKS, LibraryTab.STARRED)) {
+                IconButton(onClick = { locateRequest++ }) {
+                    Icon(Icons.Rounded.MyLocation, "定位到正在播放", tint = SaltTheme.colors.highlight)
+                }
             }
             IconButton(onClick = onOpenSearch) {
                 Icon(
@@ -297,11 +303,13 @@ fun LibraryScreen(
                 val showAddServerAction = preferences.servers.none { it.enabled }
                 androidx.compose.runtime.key(preferences.selectedSourceFilter) {
                     when (libraryState.selectedTab) {
-                        LibraryTab.TRACKS -> TracksListContent(
-                            tracks = libraryState.tracks,
-                            totalCount = libraryState.displayTrackCount,
-                            currentTrackId = currentTrackId,
-                            isPlaying = isPlaying,
+                    LibraryTab.TRACKS -> TracksListContent(
+                        locateRequest = locateRequest,
+                        onRetrySync = onRefresh,
+                        tracks = libraryState.tracks,
+                        totalCount = libraryState.displayTrackCount,
+                        currentTrackId = currentTrackId,
+                        isPlaying = isPlaying,
                         activeDownloads = activeDownloads,
                         cachedTrackIds = cachedTrackIds,
                         showCacheBadges = preferences.showCacheBadgesOnline || isOfflineOrDisconnected,
@@ -358,6 +366,8 @@ fun LibraryScreen(
                     )
 
                     LibraryTab.STARRED -> TracksListContent(
+                        locateRequest = locateRequest,
+                        onRetrySync = onRefresh,
                         tracks = libraryState.starredTracks,
                         totalCount = libraryState.starredTracks.size,
                         currentTrackId = currentTrackId,
@@ -397,6 +407,8 @@ fun LibraryScreen(
 
 @Composable
 private fun TracksListContent(
+    locateRequest: Int,
+    onRetrySync: () -> Unit,
     tracks: List<Track>,
     totalCount: Int,
     currentTrackId: String?,
@@ -442,8 +454,6 @@ private fun TracksListContent(
     var multiSelectMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-
     val displayedTracks = remember(tracks, sortOption, filterOption) {
         val filtered = when (filterOption) {
             TrackFilterOption.ALL -> tracks
@@ -464,12 +474,31 @@ private fun TracksListContent(
         }
     }
 
-    val currentTrackListIndex = remember(displayedTracks, currentTrackId) {
-        if (currentTrackId.isNullOrBlank()) -1
-        else displayedTracks.indexOfFirst { it.id == currentTrackId }
-    }
-    val headerItemCount = remember(enableSortAndFilter) {
-        (if (enableSortAndFilter) 1 else 0) + 1 // count / multiselect header row
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var seenRequest by remember { mutableStateOf(locateRequest) }
+    var requestedAtSize by remember(locateRequest) { mutableStateOf(-1) }
+    LaunchedEffect(locateRequest, filterOption, isLoadingMore, tracks.size) {
+        if (seenRequest == locateRequest || currentTrackId == null) return@LaunchedEffect
+        if (isLoadingMore) return@LaunchedEffect
+        if (tracks.none { it.id == currentTrackId }) {
+            if (hasMore && tracks.size != requestedAtSize) {
+                requestedAtSize = tracks.size
+                onLoadMore()
+                return@LaunchedEffect
+            }
+            seenRequest = locateRequest
+            android.widget.Toast.makeText(context, "当前歌曲不在已加载的列表中，请检查音乐源或继续加载", android.widget.Toast.LENGTH_SHORT).show()
+            return@LaunchedEffect
+        }
+        val index = displayedTracks.indexOfFirst { it.id == currentTrackId }
+        if (index < 0) {
+            filterOption = TrackFilterOption.ALL
+            return@LaunchedEffect
+        }
+        seenRequest = locateRequest
+        val headerCount = if (enableSortAndFilter) 2 else 1
+        val target = headerCount + index
+        listState.animateScrollToItem(target, -listState.layoutInfo.viewportSize.height / 3)
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -731,6 +760,16 @@ private fun TracksListContent(
                 }
             }
 
+            if (!isLoadingMore && filterOption == TrackFilterOption.ALL && (hasMore || totalCount > tracks.size)) {
+                item(key = "tracks_retry") {
+                    androidx.compose.material3.TextButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = if (hasMore) onLoadMore else onRetrySync
+                    ) {
+                        Text(if (hasMore) "继续加载" else "服务器报告 $totalCount 首 · 重新同步", color = SaltTheme.colors.highlight)
+                    }
+                }
+            }
             if (isLoadingMore) {
                 item {
                     Box(
@@ -746,39 +785,6 @@ private fun TracksListContent(
                         )
                     }
                 }
-            }
-        }
-
-        // Floating button to jump directly to currently playing track in list
-        if (currentTrackListIndex >= 0) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 16.dp, bottom = 14.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(SaltTheme.colors.highlight)
-                    .clickable {
-                        scope.launch {
-                            val target = (headerItemCount + currentTrackListIndex - 2).coerceAtLeast(0)
-                            listState.animateScrollToItem(target)
-                        }
-                    }
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Icon(
-                    imageVector = androidx.compose.material.icons.Icons.Rounded.MyLocation,
-                    contentDescription = "定位到正在播放",
-                    tint = SaltTheme.colors.onHighlight,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = "定位当前",
-                    color = SaltTheme.colors.onHighlight,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
             }
         }
     }
@@ -970,7 +976,7 @@ private fun ArtistsListContent(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp, end = 24.dp)
+            contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp, end = 36.dp)
         ) {
             itemsIndexed(sortedArtists, key = { _, a -> a.id }) { index, artist ->
                 val artistKey = artist.name.trim().lowercase()

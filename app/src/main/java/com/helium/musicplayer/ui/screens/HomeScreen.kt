@@ -31,21 +31,15 @@ import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.HeartBroken
-import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,14 +77,11 @@ import com.helium.musicplayer.ui.LibraryUiState
 import com.helium.musicplayer.ui.components.ConnectionBadgeState
 import com.helium.musicplayer.ui.components.ConnectionStatusSheet
 import com.helium.musicplayer.ui.components.CoverArt
-import com.helium.musicplayer.ui.components.TrackRow
 import com.helium.musicplayer.ui.components.extractServerHost
 import com.helium.musicplayer.ui.theme.LocalHeliumCorners
 import com.helium.musicplayer.ui.theme.bouncyClickable
-import com.moriafly.salt.ui.ItemDivider
 import com.moriafly.salt.ui.SaltTheme
 import com.moriafly.salt.ui.Text
-import java.net.URI
 import java.time.LocalTime
 
 data class HomeDashboardUiState(
@@ -100,12 +91,12 @@ data class HomeDashboardUiState(
     val statsWindowDays: Int = 7
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     resumeTrack: Track?,
     onResumeTrack: () -> Unit,
-    onTools: () -> Unit,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    onBucket: (Rediscovery, List<Track>) -> Unit,
     preferences: AppPreferences,
     libraryState: LibraryUiState,
     dashboardState: HomeDashboardUiState,
@@ -129,9 +120,7 @@ fun HomeScreen(
     onOpenAiPlaylist: () -> Unit,
     onGenerateAiInsight: () -> Unit,
     onOpenMonthlyReport: () -> Unit = {},
-    onSaveBucketAsPlaylist: (title: String, tracks: List<Track>) -> Unit = { _, _ -> },
     onPlayTracks: (List<Track>, Int) -> Unit,
-    onToggleStar: (Track) -> Unit,
     onOpenAlbum: (Album) -> Unit,
     onOpenArtist: (Artist) -> Unit,
     onOpenPlaylist: (Playlist) -> Unit,
@@ -140,7 +129,6 @@ fun HomeScreen(
 ) {
     val corners = LocalHeliumCorners.current
     var arrivalMode by remember { mutableStateOf(0) } // 0 = 入库, 1 = 收藏
-    var inspectedBucket by remember { mutableStateOf<Pair<String, List<Track>>?>(null) }
     var showConnectionSheet by remember { mutableStateOf(false) }
 
     val enabledServers = preferences.servers.filter { it.enabled }
@@ -176,6 +164,7 @@ fun HomeScreen(
     }
 
     LazyColumn(
+        state = listState,
         modifier = modifier
             .fillMaxSize()
             .background(SaltTheme.colors.background),
@@ -280,198 +269,118 @@ fun HomeScreen(
             }
         }
 
-        if (resumeTrack != null) item(key = "resume_track") {
-            Row(
-                Modifier.padding(horizontal = 14.dp).fillMaxWidth().clip(cardShape)
-                    .background(Brush.horizontalGradient(listOf(SaltTheme.colors.highlight.copy(alpha = 0.17f), SaltTheme.colors.subBackground)))
-                    .bouncyClickable(onClick = onResumeTrack).padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                CoverArt(url = resumeTrack.coverArtUrl, cacheKey = resumeTrack.coverArtKey?.let { "cover:${resumeTrack.sourceId}:$it" },
-                    contentDescription = resumeTrack.title, cornerRadius = 8.dp, modifier = Modifier.size(64.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(if (isPlaying) "正在播放" else "继续聆听", color = SaltTheme.colors.highlight, fontSize = 12.sp)
-                    Text(resumeTrack.title, fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(resumeTrack.artist, color = SaltTheme.colors.subText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Icon(if (isPlaying) Icons.AutoMirrored.Rounded.KeyboardArrowRight else Icons.Rounded.PlayArrow,
-                    contentDescription = if (isPlaying) "查看播放页" else "继续播放", tint = SaltTheme.colors.highlight)
-            }
-        }
-        item(key = "listening_tools") {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                androidx.compose.material3.TextButton(onClick = onTools) { Text("智能歌单与备份", color = SaltTheme.colors.highlight) }
-                androidx.compose.material3.TextButton(onClick = onOpenMonthlyReport) { Text("月报与年报", color = SaltTheme.colors.highlight) }
-            }
-        }
-        // Dynamic customizable home sections
-        visibleSections.forEach { section ->
-            when (section) {
-                HomeSectionKind.HERO -> item(key = "home_section_hero") {
-                    val accent = SaltTheme.colors.highlight
-                    val heroBrush = Brush.linearGradient(
-                        colors = listOf(
-                            accent.copy(alpha = 0.94f),
-                            accent.copy(alpha = 0.72f)
-                        )
-                    )
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp)
-                            .clip(cardShape)
-                            .background(heroBrush)
-                            .padding(14.dp)
-                    ) {
-                        Text(
-                            text = heroGreeting,
-                            color = Color.White,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        if (primaryServer != null) {
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = "为你从「${extractServerHost(primaryServer.baseUrl)}」挑选 — 接着听、发现新的、回到熟悉的",
-                                color = Color.White.copy(alpha = 0.82f),
-                                fontSize = 11.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
+        val welcome = HomeSectionKind.HERO in visibleSections
+        if (resumeTrack != null || welcome) item(key = "home_feature") {
+            val count = if (resumeTrack != null && welcome) 2 else 1
+            val pager = androidx.compose.foundation.pager.rememberPagerState { count }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                androidx.compose.foundation.pager.HorizontalPager(
+                    state = pager, modifier = Modifier.fillMaxWidth(), beyondViewportPageCount = count - 1
+                ) { page ->
+                    if (page == 0 && resumeTrack != null) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            Modifier.padding(horizontal = 14.dp).fillMaxWidth().clip(cardShape)
+                                .background(Brush.horizontalGradient(listOf(SaltTheme.colors.highlight.copy(alpha = 0.17f), SaltTheme.colors.subBackground)))
+                                .bouncyClickable(onClick = onResumeTrack).padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            HeroStatBlock(
-                                count = libraryState.displayTrackCount,
-                                label = "曲目",
-                                accent = Color(0xFF6B5A14),
-                                onClick = { onNavigateLibraryTab(LibraryTab.TRACKS) },
-                                modifier = Modifier.weight(1f)
+                            CoverArt(url = resumeTrack.coverArtUrl, cacheKey = resumeTrack.coverArtKey?.let { "cover:${resumeTrack.sourceId}:$it" },
+                                contentDescription = resumeTrack.title, cornerRadius = 8.dp, modifier = Modifier.size(88.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(if (isPlaying) "正在播放" else "继续聆听", color = SaltTheme.colors.highlight, fontSize = 12.sp)
+                                Text(resumeTrack.title, fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(resumeTrack.artist, color = SaltTheme.colors.subText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Icon(if (isPlaying) Icons.AutoMirrored.Rounded.KeyboardArrowRight else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isPlaying) "查看播放页" else "继续播放", tint = SaltTheme.colors.highlight)
+                        }
+                    } else {
+                        val accent = SaltTheme.colors.highlight
+                        val heroBrush = Brush.linearGradient(
+                            colors = listOf(
+                                accent.copy(alpha = 0.94f),
+                                accent.copy(alpha = 0.72f)
                             )
-                            HeroStatBlock(
-                                count = libraryState.displayAlbumCount,
-                                label = "专辑",
-                                accent = Color(0xFFB33A2B),
-                                onClick = { onNavigateLibraryTab(LibraryTab.ALBUMS) },
-                                modifier = Modifier.weight(1f)
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp)
+                                .clip(cardShape)
+                                .background(heroBrush)
+                                .padding(14.dp)
+                        ) {
+                            Text(
+                                text = heroGreeting,
+                                color = Color.White,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold
                             )
-                            HeroStatBlock(
-                                count = libraryState.displayArtistCount,
-                                label = "歌手",
-                                accent = Color(0xFF7D6515),
-                                onClick = { onNavigateLibraryTab(LibraryTab.ARTISTS) },
-                                modifier = Modifier.weight(1f)
-                            )
-                            HeroStatBlock(
-                                count = libraryState.displayPlaylistCount,
-                                label = "歌单",
-                                accent = Color(0xFF4F5D3A),
-                                onClick = onNavigatePlaylistsTab,
-                                modifier = Modifier.weight(1f)
-                            )
+                            if (primaryServer != null) {
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Text(
+                                    text = "为你从「${extractServerHost(primaryServer.baseUrl)}」挑选 — 接着听、发现新的、回到熟悉的",
+                                    color = Color.White.copy(alpha = 0.82f),
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                HeroStatBlock(
+                                    count = libraryState.displayTrackCount,
+                                    label = "曲目",
+                                    accent = Color(0xFF6B5A14),
+                                    onClick = { onNavigateLibraryTab(LibraryTab.TRACKS) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                HeroStatBlock(
+                                    count = libraryState.displayAlbumCount,
+                                    label = "专辑",
+                                    accent = Color(0xFFB33A2B),
+                                    onClick = { onNavigateLibraryTab(LibraryTab.ALBUMS) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                HeroStatBlock(
+                                    count = libraryState.displayArtistCount,
+                                    label = "歌手",
+                                    accent = Color(0xFF7D6515),
+                                    onClick = { onNavigateLibraryTab(LibraryTab.ARTISTS) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                HeroStatBlock(
+                                    count = libraryState.displayPlaylistCount,
+                                    label = "歌单",
+                                    accent = Color(0xFF4F5D3A),
+                                    onClick = onNavigatePlaylistsTab,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
                     }
                 }
+                if (count > 1) Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    repeat(count) { index ->
+                        val selected = index == pager.currentPage
+                        Box(Modifier.width(if (selected) 16.dp else 5.dp).height(5.dp)
+                            .clip(CircleShape).background(if (selected) SaltTheme.colors.highlight else SaltTheme.colors.stroke))
+                    }
+                }
+            }
+        }
 
+        visibleSections.forEach { section ->
+            when (section) {
+                HomeSectionKind.HERO -> Unit
                 HomeSectionKind.MIXES -> item(key = "home_section_mixes") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         SectionHeader(title = "混音", subtitle = "每次重新采样")
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            item {
-                                Row(
-                                    modifier = Modifier
-                                        .bouncyClickable(onClick = onOpenAiPlaylist)
-                                        .clip(pillShape)
-                                        .background(SaltTheme.colors.subBackground)
-                                        .border(Dp.Hairline, SaltTheme.colors.stroke, pillShape)
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0xFF7C3AED)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.AutoAwesome,
-                                            contentDescription = null,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                    Text(
-                                        text = "AI 歌单",
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 13.sp,
-                                        color = SaltTheme.colors.text
-                                    )
-                                }
-                            }
-                            val itemsData = listOf(
-                                Triple(MixKind.FREQUENT_HITS, Icons.Rounded.LocalFireDepartment, Color(0xFF8A731F)),
-                                Triple(MixKind.FAVORITE_MIX, Icons.Rounded.Favorite, Color(0xFFB82B36)),
-                                Triple(MixKind.RECENT_MIX, Icons.Rounded.AutoAwesome, Color(0xFF3E6B52)),
-                                Triple(MixKind.RANDOM_ROAM, Icons.Rounded.Shuffle, Color(0xFF5D6B9E))
-                            )
-                            items(itemsData) { (kind, icon, color) ->
-                                val isActiveMix = activeMixKind == kind && currentTrackId != null
-                                Row(
-                                    modifier = Modifier
-                                        .bouncyClickable { onPlayMix(kind) }
-                                        .clip(pillShape)
-                                        .background(
-                                            if (isActiveMix) SaltTheme.colors.highlight.copy(alpha = 0.10f)
-                                            else SaltTheme.colors.subBackground
-                                        )
-                                        .border(
-                                            width = if (isActiveMix) 1.2.dp else Dp.Hairline,
-                                            color = if (isActiveMix) SaltTheme.colors.highlight else SaltTheme.colors.stroke,
-                                            shape = pillShape
-                                        )
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .clip(CircleShape)
-                                            .background(color),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = icon,
-                                            contentDescription = null,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                    Text(
-                                        text = kind.title,
-                                        fontWeight = if (isActiveMix) FontWeight.Bold else FontWeight.Medium,
-                                        fontSize = 13.sp,
-                                        color = if (isActiveMix) SaltTheme.colors.highlight else SaltTheme.colors.text
-                                    )
-                                    if (isActiveMix) {
-                                        com.helium.musicplayer.ui.components.AnimatedPlayingIndicator(
-                                            isPlaying = isPlaying,
-                                            tint = SaltTheme.colors.highlight,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        MixGrid(activeMixKind.takeIf { currentTrackId != null }, isPlaying, onPlayMix, onOpenAiPlaylist)
                     }
                 }
 
@@ -479,83 +388,17 @@ fun HomeScreen(
                     val buckets = dashboardState.buckets
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         SectionHeader(title = "拾遗", subtitle = "从曲库和播放记录里发现遗珠")
-                        if (buckets.missedAlbums.isNotEmpty()) {
-                            androidx.compose.material3.TextButton(
-                                onClick = { inspectedBucket = "专辑里漏听的歌" to buckets.missedAlbums },
-                                modifier = Modifier.padding(horizontal = 10.dp)
-                            ) {
-                                Text("专辑里漏听的歌 · ${buckets.missedAlbums.size} 首", color = SaltTheme.colors.highlight)
-                            }
-                        }
-                        Column(
-                            modifier = Modifier.padding(horizontal = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                RediscoveryCard(
-                                    icon = Icons.Rounded.NewReleases,
-                                    iconTint = Color(0xFF4A6B5D),
-                                    count = buckets.unheardNew.size,
-                                    title = "没听过的新歌",
-                                    subtitle = "近 30 天入库、一次没放",
-                                    onPlay = {
-                                        if (buckets.unheardNew.isNotEmpty()) {
-                                            onRecordRediscoveryPlayed("unheard", "没听过的新歌", buckets.unheardNew.size)
-                                            onPlayTracks(buckets.unheardNew.shuffled(), 0)
-                                        }
-                                    },
-                                    onOpen = { inspectedBucket = "没听过的新歌" to buckets.unheardNew },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                RediscoveryCard(
-                                    icon = Icons.Rounded.HeartBroken,
-                                    iconTint = Color(0xFFB54E5A),
-                                    count = buckets.forgottenFavorites.size,
-                                    title = "冷落的收藏",
-                                    subtitle = "收藏了、60 天没放",
-                                    onPlay = {
-                                        if (buckets.forgottenFavorites.isNotEmpty()) {
-                                            onRecordRediscoveryPlayed("forgotten", "冷落的收藏", buckets.forgottenFavorites.size)
-                                            onPlayTracks(buckets.forgottenFavorites.shuffled(), 0)
-                                        }
-                                    },
-                                    onOpen = { inspectedBucket = "冷落的收藏" to buckets.forgottenFavorites },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                RediscoveryCard(
-                                    icon = Icons.Rounded.History,
-                                    iconTint = Color(0xFF8A731F),
-                                    count = buckets.nostalgicOldies.size,
-                                    title = "久违的老歌",
-                                    subtitle = "放过 5 次以上、60 天没放",
-                                    onPlay = {
-                                        if (buckets.nostalgicOldies.isNotEmpty()) {
-                                            onRecordRediscoveryPlayed("oldies", "久违的老歌", buckets.nostalgicOldies.size)
-                                            onPlayTracks(buckets.nostalgicOldies.shuffled(), 0)
-                                        }
-                                    },
-                                    onOpen = { inspectedBucket = "久违的老歌" to buckets.nostalgicOldies },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                RediscoveryCard(
-                                    icon = Icons.Rounded.Favorite,
-                                    iconTint = Color(0xFF6B5B45),
-                                    count = buckets.frequentUnstarred.size,
-                                    title = "常听但没收藏",
-                                    subtitle = "累计至少 5 次，近期听过",
-                                    onPlay = { inspectedBucket = "常听但没收藏" to buckets.frequentUnstarred },
-                                    onOpen = { inspectedBucket = "常听但没收藏" to buckets.frequentUnstarred },
-                                    showChevronInsteadOfPlay = true,
-                                    modifier = Modifier.weight(1f)
-                                )
+                        Rediscovery.entries.chunked(2).forEach { group ->
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                group.forEach { bucket ->
+                                    val songs = bucket.tracks(buckets)
+                                    RediscoveryCard(
+                                        icon = bucket.icon, iconTint = bucket.tint, count = songs.size,
+                                        title = bucket.title, subtitle = bucket.description,
+                                        onOpen = { onBucket(bucket, songs) }, modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
                     }
@@ -756,101 +599,6 @@ fun HomeScreen(
         )
     }
 
-    // Smart bucket bottom sheet inspection
-    inspectedBucket?.let { (bucketTitle, tracks) ->
-        ModalBottomSheet(
-            onDismissRequest = { inspectedBucket = null },
-            containerColor = SaltTheme.colors.subBackground,
-            shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 24.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "$bucketTitle (${tracks.size} 首)",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp
-                    )
-                    if (tracks.isNotEmpty()) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(SaltTheme.colors.background)
-                                    .border(Dp.Hairline, SaltTheme.colors.stroke, RoundedCornerShape(6.dp))
-                                    .clickable {
-                                        onSaveBucketAsPlaylist(bucketTitle, tracks)
-                                        inspectedBucket = null
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = "存为歌单",
-                                    color = SaltTheme.colors.text,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(SaltTheme.colors.highlight)
-                                    .clickable {
-                                        onPlayTracks(tracks.shuffled(), 0)
-                                        inspectedBucket = null
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = "随机连播",
-                                    color = SaltTheme.colors.onHighlight,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-                    }
-                }
-                ItemDivider(startIndent = 0.dp)
-                if (tracks.isEmpty()) {
-                    Text(
-                        text = "当前条件暂无符合的曲目，多听几首歌后会自动汇聚在这里",
-                        color = SaltTheme.colors.subText,
-                        style = SaltTheme.textStyles.sub,
-                        modifier = Modifier.padding(20.dp)
-                    )
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(360.dp)
-                    ) {
-                        items(tracks, key = { it.id }) { t ->
-                            TrackRow(
-                                track = t,
-                                isCurrent = t.id == currentTrackId,
-                                isPlaying = isPlaying,
-                                onClick = {
-                                    onPlayTracks(tracks, tracks.indexOf(t).coerceAtLeast(0))
-                                    inspectedBucket = null
-                                },
-                                onToggleStar = { onToggleStar(t) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 @Composable
@@ -945,9 +693,7 @@ private fun RediscoveryCard(
     count: Int,
     title: String,
     subtitle: String,
-    onPlay: () -> Unit,
     onOpen: () -> Unit,
-    showChevronInsteadOfPlay: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val corners = LocalHeliumCorners.current
@@ -1009,33 +755,8 @@ private fun RediscoveryCard(
                 )
             }
             Spacer(modifier = Modifier.width(6.dp))
-            if (showChevronInsteadOfPlay) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = "查看",
-                    tint = SaltTheme.colors.subText,
-                    modifier = Modifier.size(20.dp)
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (muted) SaltTheme.colors.subText.copy(alpha = 0.25f)
-                            else SaltTheme.colors.highlight
-                        )
-                        .clickable(enabled = !muted, onClick = onPlay),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = "播放",
-                        tint = Color.White,
-                        modifier = Modifier.size(17.dp)
-                    )
-                }
-            }
+            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "查看", tint = SaltTheme.colors.subText,
+                modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -1505,7 +1226,7 @@ private fun ListeningStatsCard(
                         .padding(horizontal = 9.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = "生成月报",
+                        text = "周报 · 月报 · 年报",
                         color = SaltTheme.colors.text,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium

@@ -709,6 +709,7 @@ fun MonthlyReportSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterPill(label = "近 7 天", selected = report.days == 7, onClick = { onSelectDays(7) })
                     FilterPill(label = "近 30 天", selected = report.days == 30, onClick = { onSelectDays(30) })
                     FilterPill(label = "近一年", selected = report.days == 365, onClick = { onSelectDays(365) })
                 }

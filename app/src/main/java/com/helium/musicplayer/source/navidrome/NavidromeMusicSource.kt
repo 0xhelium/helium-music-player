@@ -95,32 +95,28 @@ class NavidromeMusicSource(
         }
 
     override suspend fun getTracks(limit: Int, offset: Int): Result<List<Track>> = runCatching {
-        if (offset > 0) {
-            val songs = api.search3(
-                query = "",
-                artistCount = 0,
-                albumCount = 0,
-                songCount = limit,
-                songOffset = offset
-            ).song
-            songs.map { it.toTrack() }
-        } else {
-            val searchRes = runCatching {
-                api.search3(
-                    query = "",
-                    artistCount = 0,
-                    albumCount = 0,
-                    songCount = limit,
-                    songOffset = 0
-                ).song
+        // A random first page cannot be continued using a search offset.
+        api.search3(query = "", artistCount = 0, albumCount = 0, songCount = limit, songOffset = offset)
+            .song.map { it.toTrack() }
+    }
+
+    suspend fun missingTracks(known: Set<String>, expected: Int): List<Track> {
+        val missing = linkedMapOf<String, Track>()
+        var offset = 0
+        val visited = hashSetOf<String>()
+        while (offset < expected && known.size + missing.size < expected) {
+            val page = api.nativeSongs(offset, 500)
+            if (page.isEmpty()) break
+            val before = visited.size
+            for (song in page) {
+                if (!visited.add(song.id)) continue
+                val track = song.toTrack()
+                if (track.id !in known) missing[track.id] = track
             }
-            val songs = searchRes.getOrNull()?.takeIf { it.isNotEmpty() }
-                ?: runCatching { api.getRandomSongs(size = limit.coerceAtMost(500)) }
-                    .getOrElse { fallbackErr ->
-                        throw searchRes.exceptionOrNull() ?: fallbackErr
-                    }
-            songs.map { it.toTrack() }
+            if (before == visited.size) break
+            offset += page.size
         }
+        return missing.values.toList()
     }
 
     override suspend fun getAlbums(

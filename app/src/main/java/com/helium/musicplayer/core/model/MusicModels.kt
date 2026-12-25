@@ -44,12 +44,12 @@ enum class CornerStyle(
 
 @Serializable
 enum class HomeSectionKind(val label: String, val subtitle: String) {
+    HERO("欢迎与曲库概览", "固定在顶部，与正在播放左右滑动切换"),
     RECENT("最近播放", "快速回到最近听过的来源与单曲"),
-    HERO("问候与曲库概览", "顶部问候卡片与曲目/专辑/歌手/歌单统计"),
     MIXES("混音", "AI 歌单与常听/最爱/最近/随机混音"),
     REDISCOVERY("拾遗", "从曲库和 60 天播放记录中挖掘遗珠"),
     NEW_ARRIVALS("新到的", "近期入库与最新收藏横向画廊"),
-    STATS("听歌统计", "7/30 天听歌曲线、习惯画像与月度报告")
+    STATS("听歌统计", "听歌曲线、习惯画像与周报、月报、年报")
 }
 
 @Serializable

@@ -767,13 +767,8 @@ private fun buildModelFromEntity(
             )
         }
         RecentSourceKind.REDISCOVERY -> {
-            val tracks = when (entity.targetId) {
-                "unheard" -> dashboardState.buckets.unheardNew
-                "forgotten" -> dashboardState.buckets.forgottenFavorites
-                "oldies" -> dashboardState.buckets.nostalgicOldies
-                "frequent" -> dashboardState.buckets.frequentUnstarred
-                else -> dashboardState.buckets.nostalgicOldies
-            }
+            val tracks = Rediscovery.entries.firstOrNull { it.key == entity.targetId }
+                ?.tracks?.invoke(dashboardState.buckets).orEmpty()
             val playFn = { if (tracks.isNotEmpty()) onPlayTracks(tracks.shuffled(), 0) }
             RecentSourceCardModel(
                 key = entity.sourceKey,

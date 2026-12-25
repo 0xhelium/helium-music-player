@@ -16,6 +16,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -1014,28 +1018,60 @@ fun AlphabetIndexBar(
     onSelectLetter: (Char) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    if (letters.size < 4) return
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(SaltTheme.colors.subBackground.copy(alpha = 0.88f))
-            .padding(horizontal = 3.dp, vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(1.dp)
-    ) {
-        letters.forEach { ch ->
-            Text(
-                text = ch.toString(),
-                color = SaltTheme.colors.highlight,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .clickable { onSelectLetter(ch) }
-                    .padding(horizontal = 4.dp, vertical = 1.dp)
-            )
+    if (letters.isEmpty()) return
+    var active by remember(letters) { mutableStateOf<Char?>(null) }
+    val select by androidx.compose.runtime.rememberUpdatedState(onSelectLetter)
+    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
+        active?.let { ch ->
+            Box(Modifier.size(48.dp).clip(CircleShape).background(SaltTheme.colors.highlight),
+                contentAlignment = Alignment.Center) {
+                Text(ch.toString(), fontSize = 24.sp, color = SaltTheme.colors.onHighlight)
+            }
+        }
+        Column(
+            modifier = Modifier
+                .width(32.dp)
+                .height((letters.size * 19).dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(SaltTheme.colors.subBackground.copy(alpha = 0.92f))
+                .pointerInput(letters) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        fun update(y: Float) {
+                            val ch = letters[alphabetIndex(y, size.height, letters.size)]
+                            if (active != ch) {
+                                active = ch
+                                select(ch)
+                            }
+                        }
+                        down.consume()
+                        try {
+                            update(down.position.y)
+                            while (true) {
+                                val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                                change.consume()
+                                if (!change.pressed) break
+                                update(change.position.y)
+                            }
+                        } finally {
+                            active = null
+                        }
+                    }
+                }
+        ) {
+            letters.forEach { ch ->
+                Box(Modifier.fillMaxWidth().weight(1f).semantics { onClick { select(ch); true } },
+                    contentAlignment = Alignment.Center) {
+                    Text(ch.toString(), color = SaltTheme.colors.highlight, fontSize = 10.sp,
+                        lineHeight = 10.sp, fontWeight = if (ch == active) FontWeight.Bold else FontWeight.Medium)
+                }
+            }
         }
     }
 }
+
+internal fun alphabetIndex(y: Float, height: Int, count: Int): Int =
+    (y * count / height.coerceAtLeast(1)).toInt().coerceIn(0, count - 1)
 
 @Composable
 fun AudioSpecsDialog(
