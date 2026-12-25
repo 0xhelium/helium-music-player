@@ -120,4 +120,31 @@ class GitHubUpdateCheckerTest {
         assertEquals("https://example.com/release.apk", info.apkDownloadUrl)
         assertEquals(24000000L, info.apkSizeBytes)
     }
+
+    @Test
+    fun `checkLatestRelease falls back to web redirect when GitHub API returns 403 rate limit`() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(403)
+                .addHeader("X-RateLimit-Remaining", "0")
+                .setBody("""{"message":"API rate limit exceeded"}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(302)
+                .addHeader("Location", "https://github.com/0xhelium/helium-music-player/releases/tag/v0.9.1")
+        )
+
+        val baseUrl = server.url("/").toString()
+        val checker = GitHubUpdateChecker(
+            httpClient = OkHttpClient(),
+            apiBaseUrl = baseUrl,
+            webBaseUrl = baseUrl
+        )
+        val info = checker.checkLatestRelease("0.9.0").getOrThrow()
+        assertTrue(info.hasUpdate)
+        assertEquals("v0.9.1", info.latestVersion)
+        assertEquals("HeliumMusicPlayer-v0.9.1-release.apk", info.apkFileName)
+        assertTrue(info.apkDownloadUrl!!.endsWith("/0xhelium/helium-music-player/releases/download/v0.9.1/HeliumMusicPlayer-v0.9.1-release.apk"))
+    }
 }

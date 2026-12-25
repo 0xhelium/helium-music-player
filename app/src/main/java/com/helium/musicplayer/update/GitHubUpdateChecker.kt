@@ -76,8 +76,15 @@ class GitHubUpdateChecker(
     private val httpClient: OkHttpClient,
     private val repoOwner: String = "0xhelium",
     private val repoName: String = "helium-music-player",
-    private val apiBaseUrl: String = "https://api.github.com"
+    private val apiBaseUrl: String = "https://api.github.com",
+    private val webBaseUrl: String = "https://github.com"
 ) {
+    private class GitHubApiHttpException(
+        val code: Int,
+        val rateLimited: Boolean,
+        message: String
+    ) : IOException(message)
+
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -86,19 +93,36 @@ class GitHubUpdateChecker(
     suspend fun checkLatestRelease(currentVersion: String): Result<UpdateInfo> = runCatching {
         val base = apiBaseUrl.trimEnd('/')
         val latestUrl = "$base/repos/$repoOwner/$repoName/releases/latest"
-        val dto = fetchReleaseOrNull(latestUrl, currentVersion)
-            ?: fetchFirstReleaseOrNull("$base/repos/$repoOwner/$repoName/releases?per_page=1", currentVersion)
-            ?: return@runCatching UpdateInfo(
+        val dto = try {
+            fetchReleaseOrNull(latestUrl, currentVersion)
+                ?: fetchFirstReleaseOrNull("$base/repos/$repoOwner/$repoName/releases?per_page=1", currentVersion)
+        } catch (e: GitHubApiHttpException) {
+            if (e.code == 403 || e.code == 429) {
+                return@runCatching fetchLatestViaWebRedirect(currentVersion)
+                    ?: throw IOException(
+                        if (e.rateLimited) {
+                            "GitHub API 触发每小时匿名限流 (HTTP ${e.code})，请稍后或切换网络/代理节点重试"
+                        } else {
+                            e.message ?: "GitHub API HTTP ${e.code}"
+                        }
+                    )
+            }
+            throw e
+        }
+
+        if (dto == null) {
+            return@runCatching UpdateInfo(
                 currentVersion = currentVersion,
                 latestVersion = currentVersion,
                 releaseTitle = "v$currentVersion",
                 releaseNotes = "仓库暂无已发布的 Release 版本",
-                releaseUrl = "https://github.com/$repoOwner/$repoName/releases",
+                releaseUrl = "${webBaseUrl.trimEnd('/')}/$repoOwner/$repoName/releases",
                 apkDownloadUrl = null,
                 apkFileName = null,
                 apkSizeBytes = 0L,
                 hasUpdate = false
             )
+        }
 
         val latestTag = dto.tagName.ifBlank { dto.name }
         val apkAssets = dto.assets.filter { it.name.endsWith(".apk", ignoreCase = true) }
@@ -114,13 +138,58 @@ class GitHubUpdateChecker(
             latestVersion = latestTag.ifBlank { currentVersion },
             releaseTitle = dto.name.ifBlank { latestTag },
             releaseNotes = dto.body.ifBlank { "暂无更新说明" },
-            releaseUrl = dto.htmlUrl.ifBlank { "https://github.com/$repoOwner/$repoName/releases" },
+            releaseUrl = dto.htmlUrl.ifBlank { "${webBaseUrl.trimEnd('/')}/$repoOwner/$repoName/releases" },
             apkDownloadUrl = apkAsset?.browserDownloadUrl?.takeIf { it.isNotBlank() },
             apkFileName = apkAsset?.name,
             apkSizeBytes = apkAsset?.size ?: 0L,
             hasUpdate = hasUpdate
         )
     }
+
+    /**
+     * Fallback when `api.github.com` returns HTTP 403/429 (unauthenticated 60 req/hr IP rate limit):
+     * requests `github.com/<owner>/<repo>/releases/latest` without following redirects and extracts
+     * the latest tag from the 302 Location header (`.../releases/tag/vX.Y.Z`).
+     */
+    private suspend fun fetchLatestViaWebRedirect(currentVersion: String): UpdateInfo? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val webBase = webBaseUrl.trimEnd('/')
+                val latestWebUrl = "$webBase/$repoOwner/$repoName/releases/latest"
+                val noRedirectClient = httpClient.newBuilder()
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .build()
+                val req = Request.Builder()
+                    .url(latestWebUrl)
+                    .header("User-Agent", "HeliumMusicPlayer/$currentVersion")
+                    .get()
+                    .build()
+                val location = noRedirectClient.newCall(req).awaitRedirectLocation()
+                    ?: return@runCatching null
+                val latestTag = location
+                    .substringAfter("/releases/tag/", "")
+                    .substringBefore('?')
+                    .substringBefore('#')
+                    .trim()
+                if (latestTag.isBlank()) return@runCatching null
+
+                val apkFileName = "HeliumMusicPlayer-$latestTag-release.apk"
+                val downloadUrl = "$webBase/$repoOwner/$repoName/releases/download/$latestTag/$apkFileName"
+                val hasUpdate = SemVerComparator.isNewer(latestTag, currentVersion)
+                UpdateInfo(
+                    currentVersion = currentVersion,
+                    latestVersion = latestTag,
+                    releaseTitle = "Helium Music Player $latestTag",
+                    releaseNotes = "当前网络触发 GitHub API 匿名限流，已自动通过网页通道检测到最新版本。",
+                    releaseUrl = if (location.startsWith("http", ignoreCase = true)) location else "$webBase$location",
+                    apkDownloadUrl = downloadUrl,
+                    apkFileName = apkFileName,
+                    apkSizeBytes = 0L,
+                    hasUpdate = hasUpdate
+                )
+            }.getOrNull()
+        }
 
     private suspend fun fetchReleaseOrNull(url: String, currentVersion: String): GitHubReleaseDto? {
         val request = Request.Builder()
@@ -219,10 +288,34 @@ class GitHubUpdateChecker(
                         return
                     }
                     if (!resp.isSuccessful) {
-                        cont.resumeWithException(IOException("GitHub API HTTP ${resp.code}"))
+                        val remaining = resp.header("X-RateLimit-Remaining")
+                        val rateLimited = resp.code == 429 || (resp.code == 403 && remaining == "0")
+                        cont.resumeWithException(
+                            GitHubApiHttpException(
+                                code = resp.code,
+                                rateLimited = rateLimited,
+                                message = "GitHub API HTTP ${resp.code}"
+                            )
+                        )
                         return
                     }
                     cont.resume(resp.body?.string().orEmpty())
+                }
+            }
+        })
+    }
+
+    private suspend fun Call.awaitRedirectLocation(): String? = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { cancel() }
+        enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use { resp ->
+                    val loc = resp.header("Location")?.takeIf { it.isNotBlank() }
+                    cont.resume(loc)
                 }
             }
         })
