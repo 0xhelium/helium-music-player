@@ -155,6 +155,8 @@ fun HeliumApp(viewModel: HeliumViewModel) {
 
     val mainPagerState = rememberPagerState(initialPage = 0, pageCount = { MainTab.entries.size })
     var subRouteStack by remember { mutableStateOf<List<SubRoute>>(emptyList()) }
+    var showTools by remember { mutableStateOf(false) }
+    var openingDrag by remember { mutableFloatStateOf(0f) }
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     var dismissedNowPlayingByGesture by remember { mutableStateOf(false) }
     var nowPlayingDismissFraction by remember { mutableFloatStateOf(0f) }
@@ -568,6 +570,8 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                 )
 
                                 is SubRoute.PlaylistDetail -> PlaylistDetailScreen(
+                                    autoOffline = playlistDetail.playlist?.id in preferences.autoOfflinePlaylists,
+                                    onAutoOffline = { playlistDetail.playlist?.let(viewModel::toggleAutoOffline) },
                                     state = playlistDetail,
                                     currentTrackId = playbackState.currentTrack?.id,
                                     isPlaying = playbackState.isPlaying,
@@ -613,6 +617,13 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                             ) { page ->
                                 when (MainTab.entries[page]) {
                                     MainTab.HOME -> HomeScreen(
+                                        resumeTrack = playbackState.currentTrack,
+                                        onResumeTrack = {
+                                            if (!playbackState.isPlaying) viewModel.playbackController.togglePlayPause()
+                                            dismissedNowPlayingByGesture = false
+                                            showNowPlaying = true
+                                        },
+                                        onTools = { showTools = true },
                                         preferences = preferences,
                                         libraryState = libraryState,
                                         dashboardState = homeDashboardState,
@@ -803,6 +814,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                             ) + fadeOut(tween(140))
                         ) {
                             MiniPlayerBar(
+                                onDragProgress = { openingDrag = if (reducedMotion) 0f else it },
                                 playbackState = playbackState,
                                 style = preferences.miniPlayerStyle,
                                 showLyrics = preferences.miniPlayerLyricsEnabled,
@@ -905,34 +917,23 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                 }
             }
 
-            // Full-screen Now Playing overlay with expressive spring expansion
-            AnimatedVisibility(
-                visible = showNowPlaying,
-                enter = if (reducedMotion) {
-                    fadeIn(tween(MotionTokens.FAST_MS))
-                } else {
-                    slideInVertically(
-                        animationSpec = MotionTokens.expressiveSpring(),
-                        initialOffsetY = { (it * 0.28f).toInt() }
-                    ) + androidx.compose.animation.scaleIn(
-                        animationSpec = MotionTokens.expressiveSpring(),
-                        initialScale = 0.93f
-                    ) + fadeIn(tween(MotionTokens.FAST_MS))
+            val expansion by animateFloatAsState(
+                targetValue = when {
+                    showNowPlaying -> 1f
+                    openingDrag > 0f -> openingDrag
+                    else -> 0f
                 },
-                exit = if (dismissedNowPlayingByGesture) {
-                    ExitTransition.None
-                } else if (reducedMotion) {
-                    fadeOut(tween(MotionTokens.FAST_MS))
-                } else {
-                    slideOutVertically(
-                        animationSpec = MotionTokens.standardSpring(),
-                        targetOffsetY = { (it * 0.28f).toInt() }
-                    ) + androidx.compose.animation.scaleOut(
-                        animationSpec = MotionTokens.standardSpring(),
-                        targetScale = 0.94f
-                    ) + fadeOut(tween(MotionTokens.FAST_MS))
-                }
-            ) {
+                animationSpec = if (openingDrag > 0f || dismissedNowPlayingByGesture || reducedMotion) tween(0)
+                    else MotionTokens.standardSpring(),
+                label = "playerExpansion"
+            )
+            if (showNowPlaying || expansion > 0.001f) {
+                Box(Modifier.fillMaxSize().graphicsLayer {
+                    val fraction = expansion.coerceIn(0f, 1f)
+                    translationY = size.height * (1f - fraction)
+                    scaleX = 0.94f + 0.06f * fraction
+                    alpha = (fraction * 6).coerceIn(0f, 1f)
+                }) {
                 NowPlayingScreen(
                     playbackState = playbackState,
                     dynamicBackgroundEnabled = preferences.dynamicPlayerBackground,
@@ -1019,6 +1020,11 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                         viewModel.playbackController.equalizerController.setBandLevel(band, lvl)
                     }
                 )
+                }
+            }
+
+            if (showTools) com.helium.musicplayer.ui.components.ListeningTools(viewModel, preferences.smartRules) {
+                showTools = false
             }
 
             // Crisp subtle-corner floating toast banner
@@ -1087,14 +1093,18 @@ fun HeliumApp(viewModel: HeliumViewModel) {
         }
 
         if (showMonthlyReport) {
-            val reportData = remember(homeDashboardState, aiInsightState.insight) {
-                viewModel.buildMonthlyReportData()
+            var days by remember { mutableStateOf(30) }
+            val reportData by androidx.compose.runtime.produceState<com.helium.musicplayer.ui.components.MonthlyReportData?>(null, days) {
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    viewModel.buildMonthlyReportData(days)
+                }
             }
-            MonthlyReportSheet(
-                report = reportData,
+            reportData?.let { report -> MonthlyReportSheet(
+                onSelectDays = { days = it },
+                report = report,
                 onDismiss = { showMonthlyReport = false },
                 onFeedback = { viewModel.showBanner(it) }
-            )
+            ) }
         }
 
         val pendingUpdate = updateState.updateInfo

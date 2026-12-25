@@ -173,41 +173,12 @@ class AudioCacheManager(
         return SimpleCache(cacheDir, evictor, dbProvider).also { cache = it }
     }
 
-    fun isTrackCached(trackId: String): Boolean {
-        val active = cache ?: getOrCreateCache()
-        return runCatching {
-            val prefix = "$trackId:"
-            active.keys.any { key ->
-                (key == trackId || key.startsWith(prefix)) &&
-                    active.getCachedBytes(key, 0L, 128L * 1024L) >= 64L * 1024L
-            }
-        }.getOrDefault(false)
-    }
-
-    /**
-     * Returns the set of Track IDs that currently have at least 64 KB cached on disk.
-     */
-    fun getCachedTrackIds(): Set<String> {
-        val active = cache ?: getOrCreateCache()
-        return runCatching {
-            val result = HashSet<String>()
-            for (key in active.keys.toList()) {
-                if (active.getCachedBytes(key, 0L, 128L * 1024L) >= 64L * 1024L) {
-                    // Key format is either legacy "<trackId>" or "<trackId>:<fmt>:<br>"
-                    val parts = key.split(':')
-                    val trackId = if (parts.size >= 4) {
-                        parts.dropLast(2).joinToString(":")
-                    } else if (parts.size == 3 && parts[2].all { it.isDigit() }) {
-                        parts[0]
-                    } else {
-                        key
-                    }
-                    result.add(trackId)
-                }
-            }
-            result
-        }.getOrDefault(emptySet())
-    }
+    fun isComplete(track: Track): Boolean = runCatching {
+        val active = getOrCreateCache()
+        val key = buildCacheKey(track)
+        val length = androidx.media3.datasource.cache.ContentMetadata.getContentLength(active.getContentMetadata(key))
+        length > 0 && active.isCached(key, 0L, length)
+    }.getOrDefault(false)
 
     /**
      * Removes any cached spans associated with [trackId] (both legacy and format-scoped keys),
@@ -270,7 +241,7 @@ class AudioCacheManager(
             if (alreadyCached >= prefetchBytes / 2L) return@withContext
 
             val okHttpFactory = OkHttpDataSource.Factory(httpClient)
-                .setUserAgent("HeliumMusicPlayer/0.9.2")
+                .setUserAgent("HeliumMusicPlayer/0.10.0")
             val upstreamFactory = DefaultDataSource.Factory(context.applicationContext, okHttpFactory)
             val cacheDataSource = CacheDataSource.Factory()
                 .setCache(simpleCache)

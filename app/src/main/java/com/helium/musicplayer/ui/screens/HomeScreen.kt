@@ -103,6 +103,9 @@ data class HomeDashboardUiState(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
+    resumeTrack: Track?,
+    onResumeTrack: () -> Unit,
+    onTools: () -> Unit,
     preferences: AppPreferences,
     libraryState: LibraryUiState,
     dashboardState: HomeDashboardUiState,
@@ -277,6 +280,31 @@ fun HomeScreen(
             }
         }
 
+        if (resumeTrack != null) item(key = "resume_track") {
+            Row(
+                Modifier.padding(horizontal = 14.dp).fillMaxWidth().clip(cardShape)
+                    .background(Brush.horizontalGradient(listOf(SaltTheme.colors.highlight.copy(alpha = 0.17f), SaltTheme.colors.subBackground)))
+                    .bouncyClickable(onClick = onResumeTrack).padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                CoverArt(url = resumeTrack.coverArtUrl, cacheKey = resumeTrack.coverArtKey?.let { "cover:${resumeTrack.sourceId}:$it" },
+                    contentDescription = resumeTrack.title, cornerRadius = 8.dp, modifier = Modifier.size(64.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(if (isPlaying) "正在播放" else "继续聆听", color = SaltTheme.colors.highlight, fontSize = 12.sp)
+                    Text(resumeTrack.title, fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(resumeTrack.artist, color = SaltTheme.colors.subText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Icon(if (isPlaying) Icons.AutoMirrored.Rounded.KeyboardArrowRight else Icons.Rounded.PlayArrow,
+                    contentDescription = if (isPlaying) "查看播放页" else "继续播放", tint = SaltTheme.colors.highlight)
+            }
+        }
+        item(key = "listening_tools") {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                androidx.compose.material3.TextButton(onClick = onTools) { Text("智能歌单与备份", color = SaltTheme.colors.highlight) }
+                androidx.compose.material3.TextButton(onClick = onOpenMonthlyReport) { Text("月报与年报", color = SaltTheme.colors.highlight) }
+            }
+        }
         // Dynamic customizable home sections
         visibleSections.forEach { section ->
             when (section) {
@@ -450,7 +478,15 @@ fun HomeScreen(
                 HomeSectionKind.REDISCOVERY -> item(key = "home_section_rediscovery") {
                     val buckets = dashboardState.buckets
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SectionHeader(title = "拾遗", subtitle = "从曲库和 60 天的播放记录里")
+                        SectionHeader(title = "拾遗", subtitle = "从曲库和播放记录里发现遗珠")
+                        if (buckets.missedAlbums.isNotEmpty()) {
+                            androidx.compose.material3.TextButton(
+                                onClick = { inspectedBucket = "专辑里漏听的歌" to buckets.missedAlbums },
+                                modifier = Modifier.padding(horizontal = 10.dp)
+                            ) {
+                                Text("专辑里漏听的歌 · ${buckets.missedAlbums.size} 首", color = SaltTheme.colors.highlight)
+                            }
+                        }
                         Column(
                             modifier = Modifier.padding(horizontal = 14.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -514,7 +550,7 @@ fun HomeScreen(
                                     iconTint = Color(0xFF6B5B45),
                                     count = buckets.frequentUnstarred.size,
                                     title = "常听但没收藏",
-                                    subtitle = "60 天里放了 5 次以上",
+                                    subtitle = "累计至少 5 次，近期听过",
                                     onPlay = { inspectedBucket = "常听但没收藏" to buckets.frequentUnstarred },
                                     onOpen = { inspectedBucket = "常听但没收藏" to buckets.frequentUnstarred },
                                     showChevronInsteadOfPlay = true,

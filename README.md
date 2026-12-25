@@ -2,7 +2,9 @@
 
 基于 **Kotlin + Jetpack Compose + Salt UI + AndroidX Media3 + Room** 构建的现代 Android 音乐播放器，原生统一支持**本地音乐库**与 **Navidrome（OpenSubsonic）/ Jellyfin / WebDAV** 远程音乐。
 
-## 核心特性（v0.2.0）
+## 核心特性（v0.10.0）
+
+[查看本版更新](docs/releases/v0.10.0.md) · 首页可用私人漫游、智能歌单、听歌报告与记录备份，歌单页面可开启新增歌曲自动下载。
 
 - **Salt UI 多主题与视觉体验**
   - 支持 **4 种明暗模式**（跟随系统 / 浅色 / 深色 / 纯黑 OLED）与 **6 套主题配色**（氦蓝 / 椒盐青 / 樱绯粉 / 琥珀金 / 暮紫 / 森绿）实时切换。

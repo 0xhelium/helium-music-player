@@ -14,13 +14,14 @@ enum class MixKind(val title: String, val subtitle: String) {
     FREQUENT_HITS("常听热曲", "高播放热度加权采样"),
     FAVORITE_MIX("最爱混音", "围绕你的收藏曲目混采"),
     RECENT_MIX("最近混音", "近期听过与新入库混合"),
-    RANDOM_ROAM("随机漫游", "全曲库随机探索")
+    RANDOM_ROAM("私人漫游", "常听、同歌手与陌生曲目交替播放")
 }
 
 data class SmartRediscoveryBuckets(
     val unheardNew: List<Track> = emptyList(),
     val forgottenFavorites: List<Track> = emptyList(),
     val nostalgicOldies: List<Track> = emptyList(),
+    val missedAlbums: List<Track> = emptyList(),
     val frequentUnstarred: List<Track> = emptyList()
 )
 
@@ -129,7 +130,13 @@ object ListeningStatsEngine {
             recentPlays >= 5 || (effectivePlayCount(t) >= 5 && (effectiveLastPlayed(t) ?: 0L) >= sixtyDaysAgo)
         }.sortedByDescending { maxOf(localRecent60ByTrack[it.id] ?: 0, effectivePlayCount(it)) }
 
+        val missedAlbums = tracks.filter { it.album.isNotBlank() }
+            .groupBy { it.sourceId to (it.albumId ?: (it.artist to it.album)) }.values
+            .filter { album -> album.any { effectivePlayCount(it) > 0 } }
+            .flatMap { album -> album.filter { effectivePlayCount(it) == 0 && effectiveLastPlayed(it) == null } }
+
         return SmartRediscoveryBuckets(
+            missedAlbums = missedAlbums,
             unheardNew = unheardNew,
             forgottenFavorites = forgottenFavorites,
             nostalgicOldies = nostalgicOldies,
@@ -166,7 +173,7 @@ object ListeningStatsEngine {
                 (recentPool + newestPool).distinctBy { it.id }.shuffled().take(limit)
             }
 
-            MixKind.RANDOM_ROAM -> tracks.shuffled().take(limit)
+            MixKind.RANDOM_ROAM -> Discovery.roam(tracks, history, limit)
         }
     }
 

@@ -15,6 +15,7 @@ import com.helium.musicplayer.core.model.SearchResult
 import com.helium.musicplayer.core.model.ServerConfig
 import com.helium.musicplayer.core.model.ThemeMode
 import com.helium.musicplayer.core.model.Track
+import com.helium.musicplayer.core.model.SourceType
 import com.helium.musicplayer.data.AppPreferences
 import com.helium.musicplayer.data.LibraryRepository
 import com.helium.musicplayer.data.NetworkQualityMonitor
@@ -27,6 +28,7 @@ import com.helium.musicplayer.source.local.LocalMusicSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -210,7 +212,7 @@ class HeliumViewModel(
                 recentShortcuts = recentShortcuts,
                 statsWindowDays = windowDays
             )
-        }.stateIn(
+        }.flowOn(Dispatchers.Default).stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000L),
             initialValue = com.helium.musicplayer.ui.screens.HomeDashboardUiState()
@@ -401,7 +403,7 @@ class HeliumViewModel(
             showBanner("当前曲库暂无可采样的歌曲")
         } else {
             _activeMixKind.value = kind
-            playbackController.playQueue(mixTracks, 0)
+            playbackController.playQueue(mixTracks, 0, privateRoam = kind == com.helium.musicplayer.data.MixKind.RANDOM_ROAM)
             recordRecentSource(
                 sourceKey = "mix:${kind.name}",
                 kind = com.helium.musicplayer.core.model.RecentSourceKind.MIX,
@@ -657,13 +659,18 @@ class HeliumViewModel(
                         errors = emptyList()
                     )
                 }
-                val offlineSnap = libraryRepository.loadOfflineOnlyLibrary(
-                    servers = prefs.servers,
-                    localEnabled = prefs.localEnabled,
-                    sourceFilter = prefs.selectedSourceFilter,
-                    isStreamCached = { id -> audioCacheManager.isTrackCached(id) }
-                )
+                val offlineSnap = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    libraryRepository.loadOfflineOnlyLibrary(
+                        servers = prefs.servers,
+                        localEnabled = prefs.localEnabled,
+                        sourceFilter = prefs.selectedSourceFilter,
+                        isStreamCached = audioCacheManager::isComplete
+                    )
+                }
                 if (generation != libraryLoadGeneration) return@launch
+                _cachedTrackIds.value = offlineSnap.tracks.asSequence()
+                    .filter { it.sourceType != SourceType.LOCAL && !it.isDownloadedOffline }
+                    .mapTo(hashSetOf()) { it.id }
                 playbackController.updateCatalogSnapshot(offlineSnap.tracks)
                 _libraryState.update {
                     it.copy(
@@ -789,6 +796,13 @@ class HeliumViewModel(
             }
             probeServerLatencies()
             refreshCacheSize()
+            launch {
+                for (playlist in loadedPlaylists) {
+                    if (playlist.id !in preferences.value.autoOfflinePlaylists) continue
+                    val songs = libraryRepository.getPlaylistTracks(playlist).getOrNull() ?: continue
+                    if (playlist.id in preferences.value.autoOfflinePlaylists) syncOfflinePlaylist(playlist, songs)
+                }
+            }
             if (snapshot.hasMoreTracks && loadedTracks.isNotEmpty()) {
                 var offset = LibraryRepository.TRACK_PAGE_SIZE
                 var offsetsBySource = snapshot.trackOffsetsBySource
@@ -1100,6 +1114,25 @@ class HeliumViewModel(
         }
     }
 
+    fun toggleAutoOffline(playlist: Playlist) {
+        viewModelScope.launch {
+            val enabled = playlist.id !in preferences.value.autoOfflinePlaylists
+            configStore.setAutoOffline(playlist.id, enabled)
+            if (enabled) syncOfflinePlaylist(playlist, playlistDetail.value.tracks)
+            showBanner(if (enabled) "刷新曲库时自动补齐下载" else "已停止自动下载，保留已有文件")
+        }
+    }
+
+    private suspend fun syncOfflinePlaylist(playlist: Playlist, tracks: List<Track>) {
+        if (preferences.value.offlineModeEnabled || !networkMonitor.isOnline()) return
+        val existing = offlineDownloadManager.getOfflinePathMap()
+        val pending = tracks.distinctBy { it.id }.filter {
+            it.sourceType != SourceType.LOCAL && it.id !in existing &&
+                offlineDownloadManager.downloadTasks.value[it.id] == null
+        }
+        if (pending.isNotEmpty()) downloadTracksBatch(pending, playlist.name)
+    }
+
     fun openPlaylist(playlist: Playlist) {
         playlistDetailJob?.cancel()
         val writable = libraryRepository.getSourceById(playlist.sourceId)?.supportsPlaylistWrite == true
@@ -1110,6 +1143,9 @@ class HeliumViewModel(
         )
         playlistDetailJob = viewModelScope.launch {
             val res = libraryRepository.getPlaylistTracks(playlist)
+            if (playlist.id in preferences.value.autoOfflinePlaylists) {
+                syncOfflinePlaylist(playlist, res.getOrDefault(emptyList()))
+            }
             _playlistDetail.update { state ->
                 if (state.playlist?.id != playlist.id) state
                 else state.copy(
@@ -1215,7 +1251,8 @@ class HeliumViewModel(
             viewModelScope.launch {
                 val map = offlineDownloadManager.getOfflinePathMap()
                 tracks.forEach { t -> applyOfflinePathUpdate(t.id, map[t.id]) }
-                showBanner("离线下载完成：$label")
+                val count = tracks.count { it.id in map }
+                showBanner("离线下载 · $label 已完成 $count/${tracks.size}")
             }
         }
     }
@@ -1324,7 +1361,11 @@ class HeliumViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             _streamCacheSizeBytes.value = audioCacheManager.getCacheSizeBytes()
             _coverCacheSizeBytes.value = getCoverCacheBytes()
-            _cachedTrackIds.value = audioCacheManager.getCachedTrackIds()
+            val tracks = _libraryState.value.tracks
+            val cached = tracks.asSequence()
+                .filter { !it.isDownloadedOffline && it.sourceType != SourceType.LOCAL && audioCacheManager.isComplete(it) }
+                .mapTo(hashSetOf()) { it.id }
+            if (tracks === _libraryState.value.tracks) _cachedTrackIds.value = cached
         }
     }
 
@@ -1403,6 +1444,7 @@ class HeliumViewModel(
             // 2. Debounce and merge remote server search results
             delay(200L)
             val result = libraryRepository.search(
+                localResult = instant,
                 query = query,
                 servers = prefs.servers,
                 localEnabled = prefs.localEnabled,
@@ -1858,6 +1900,38 @@ class HeliumViewModel(
         }
     }
 
+    fun transferHistory(resolver: android.content.ContentResolver, uri: android.net.Uri, restore: Boolean) {
+        viewModelScope.launch {
+            val result = runCatching {
+                kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    if (restore) {
+                        val rows = com.helium.musicplayer.data.HistoryArchive.read(checkNotNull(resolver.openInputStream(uri)))
+                        "已合并 ${cacheDao.mergeHistory(rows)} 条新记录"
+                    } else {
+                        val rows = cacheDao.getPlayHistorySince(0)
+                        com.helium.musicplayer.data.HistoryArchive.write(checkNotNull(resolver.openOutputStream(uri, "wt")), rows)
+                        "已备份 ${rows.size} 条听歌记录"
+                    }
+                }
+            }
+            showBanner(result.getOrElse { "操作失败，请检查文件格式及读写权限" })
+        }
+    }
+
+    fun updateRule(rule: com.helium.musicplayer.data.SmartRule, remove: Boolean) {
+        viewModelScope.launch { configStore.updateRule(rule, remove) }
+    }
+
+    fun playRule(rule: com.helium.musicplayer.data.SmartRule) {
+        viewModelScope.launch {
+            val matches = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                val history = if (rule.unheard || rule.dormantDays > 0) cacheDao.getPlayHistorySince(0) else emptyList()
+                rule.select(_libraryState.value.tracks, history).shuffled()
+            }
+            if (matches.isEmpty()) showBanner("当前曲库没有符合条件的歌曲") else playTracks(matches)
+        }
+    }
+
     fun clearPlayHistory() {
         viewModelScope.launch(Dispatchers.IO) {
             cacheDao.clearPlayHistory()
@@ -1925,16 +1999,16 @@ class HeliumViewModel(
         }
     }
 
-    fun buildMonthlyReportData(): com.helium.musicplayer.ui.components.MonthlyReportData {
-        val history = recentPlayHistory.value
-        val thirtyDaysAgo = System.currentTimeMillis() - 30L * 86_400_000L
-        val recent30 = history.filter { it.playedAtMs >= thirtyDaysAgo }
-        val stats30 = com.helium.musicplayer.data.ListeningStatsEngine.computeStats(
-            history = history,
+    suspend fun buildMonthlyReportData(days: Int): com.helium.musicplayer.ui.components.MonthlyReportData {
+        val start = java.time.LocalDate.now().minusDays(days - 1L)
+            .atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val entries = cacheDao.getPlayHistorySince(start)
+        val summary = com.helium.musicplayer.data.ListeningStatsEngine.computeStats(
+            history = entries,
             starredCount = _libraryState.value.starredTracks.size,
-            windowDays = 30
+            windowDays = days
         )
-        val topArtists = recent30
+        val topArtists = entries
             .filter { it.artist.isNotBlank() }
             .groupingBy { it.artist }
             .eachCount()
@@ -1942,7 +2016,7 @@ class HeliumViewModel(
             .sortedByDescending { it.value }
             .take(5)
             .map { it.key to it.value }
-        val topTracks = recent30
+        val topTracks = entries
             .groupBy { it.trackId }
             .entries
             .sortedByDescending { it.value.size }
@@ -1951,13 +2025,14 @@ class HeliumViewModel(
                 val first = list.first()
                 "${first.title} - ${first.artist}" to list.size
             }
-        val aiInsight = _aiInsightState.value.insight
+        val aiInsight = _aiInsightState.value.insight.takeIf { days == 30 }
         return com.helium.musicplayer.ui.components.MonthlyReportData(
-            totalPlays = stats30.totalPlays,
-            totalHours = stats30.totalHours,
-            uniqueArtists = stats30.uniqueArtists,
-            streakDays = stats30.streakDays,
-            peakInsight = stats30.peakInsight,
+            days = days,
+            totalPlays = summary.totalPlays,
+            totalHours = summary.totalHours,
+            uniqueArtists = summary.uniqueArtists,
+            streakDays = summary.streakDays,
+            peakInsight = summary.peakInsight,
             topArtists = topArtists,
             topTracks = topTracks,
             personaTag = aiInsight?.personaTag,

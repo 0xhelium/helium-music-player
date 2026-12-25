@@ -73,6 +73,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -202,6 +203,7 @@ fun NowPlayingScreen(
         mutableFloatStateOf(with(density) { configuration.screenHeightDp.dp.toPx() }.coerceAtLeast(1200f))
     }
 
+    val compact = configuration.screenHeightDp < 700 || configuration.fontScale >= 1.3f
     val track = playbackState.currentTrack
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
     val coroutineScope = rememberCoroutineScope()
@@ -222,22 +224,6 @@ fun NowPlayingScreen(
 
     var isDraggingSlider by remember { mutableStateOf(false) }
     var sliderDragFraction by remember { mutableFloatStateOf(0f) }
-
-    // Smooth 60fps interpolated position for fluid karaoke lyric sweep
-    var smoothPositionMs by remember(track?.id) { androidx.compose.runtime.mutableLongStateOf(playbackState.positionMs) }
-    LaunchedEffect(playbackState.positionMs, playbackState.isPlaying, playbackState.playbackSpeed, track?.id) {
-        smoothPositionMs = playbackState.positionMs
-        if (!playbackState.isPlaying) return@LaunchedEffect
-        val anchorPos = playbackState.positionMs
-        val anchorWall = android.os.SystemClock.elapsedRealtime()
-        val speed = playbackState.playbackSpeed.coerceIn(0.25f, 2.5f)
-        while (true) {
-            androidx.compose.runtime.withFrameMillis {
-                val elapsed = ((android.os.SystemClock.elapsedRealtime() - anchorWall) * speed).toLong()
-                smoothPositionMs = (anchorPos + elapsed).coerceAtLeast(0L)
-            }
-        }
-    }
 
     // Interactive follow-finger swipe-down dismiss state
     val dismissOffsetY = remember { Animatable(0f) }
@@ -261,26 +247,14 @@ fun NowPlayingScreen(
     val coverCacheKey = track?.coverArtKey?.let { "cover:${track.sourceId}:$it" }
 
     val syncedLines = playbackState.lyrics?.syncedLines.orEmpty()
-    val effectiveSmoothPos = smoothPositionMs + playbackState.lyricOffsetMs
-    val activeLyricIndex = remember(syncedLines, effectiveSmoothPos) {
-        if (syncedLines.isEmpty()) {
-            0
-        } else {
-            syncedLines.indexOfLast { it.timestampMs <= effectiveSmoothPos + 120L }.coerceAtLeast(0)
-        }
-    }
-    val activeLyricProgress = remember(syncedLines, activeLyricIndex, effectiveSmoothPos, playbackState.durationMs) {
-        if (syncedLines.isEmpty() || activeLyricIndex !in syncedLines.indices) {
-            0f
-        } else {
-            val startMs = syncedLines[activeLyricIndex].timestampMs
-            val nextMs = syncedLines.getOrNull(activeLyricIndex + 1)?.timestampMs
-                ?: playbackState.durationMs.takeIf { it > startMs }
-                ?: (startMs + 4200L)
-            val span = (nextMs - startMs).coerceIn(500L, 12_000L)
-            ((effectiveSmoothPos - startMs).toFloat() / span.toFloat()).coerceIn(0f, 1f)
-        }
-    }
+    val lyricTime = playbackState.positionMs + playbackState.lyricOffsetMs
+    val activeLyricIndex = syncedLines.binarySearch { it.timestampMs.compareTo(lyricTime + 120L) }
+        .let { if (it >= 0) it else (-it - 2).coerceAtLeast(0) }
+    val activeLyricProgress = syncedLines.getOrNull(activeLyricIndex)?.let { line ->
+        val end = syncedLines.getOrNull(activeLyricIndex + 1)?.timestampMs
+            ?: playbackState.durationMs.takeIf { it > line.timestampMs } ?: (line.timestampMs + 4200L)
+        ((lyricTime - line.timestampMs).toFloat() / (end - line.timestampMs).coerceIn(500L, 12000L)).coerceIn(0f, 1f)
+    } ?: 0f
 
     LaunchedEffect(track?.id, coverCacheKey, dynamicBackgroundEnabled) {
         if (!dynamicBackgroundEnabled || track?.coverArtUrl.isNullOrBlank()) {
@@ -351,8 +325,8 @@ fun NowPlayingScreen(
     fun finishDismissDrag() {
         if (isDismissingByGesture) return
         val currentY = dismissOffsetY.value
-        val fullHeight = containerHeightPx.coerceAtLeast(1000f)
-        val dismissThreshold = (fullHeight * 0.15f).coerceIn(150f, 300f)
+        val fullHeight = containerHeightPx.coerceAtLeast(1f)
+        val dismissThreshold = (fullHeight * 0.15f).coerceIn(with(density) { 48.dp.toPx() }, with(density) { 120.dp.toPx() })
         if (currentY > dismissThreshold) {
             isDismissingByGesture = true
             coroutineScope.launch {
@@ -367,7 +341,6 @@ fun NowPlayingScreen(
                 ) {
                     onDismissDragFraction((value / fullHeight).coerceIn(0f, 1f))
                 }
-                // Keep dismissOffsetY off-screen while AnimatedVisibility exits immediately with ExitTransition.None
                 (onGestureDismiss ?: onDismiss).invoke()
             }
         } else {
@@ -585,7 +558,7 @@ fun NowPlayingScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = if (compact) 12.dp else 20.dp)
         ) {
             // Top Bar with live follow-finger swipe-down-to-dismiss
             Row(
@@ -596,7 +569,7 @@ fun NowPlayingScreen(
                             onVerticalDrag = { _, delta ->
                                 val next = (dismissOffsetY.value + delta).coerceAtLeast(0f)
                                 coroutineScope.launch { dismissOffsetY.snapTo(next) }
-                                onDismissDragFraction((next / 600f).coerceIn(0f, 1f))
+                                onDismissDragFraction((next / containerHeightPx).coerceIn(0f, 1f))
                             },
                             onDragEnd = { finishDismissDrag() },
                             onDragCancel = { finishDismissDrag() }
@@ -706,7 +679,7 @@ fun NowPlayingScreen(
                                             if (coverDragUpY > 0f) {
                                                 val next = (dismissOffsetY.value + dragAmount).coerceAtLeast(0f)
                                                 coroutineScope.launch { dismissOffsetY.snapTo(next) }
-                                                onDismissDragFraction((next / 600f).coerceIn(0f, 1f))
+                                                onDismissDragFraction((next / containerHeightPx).coerceIn(0f, 1f))
                                             }
                                         },
                                         onDragEnd = {
@@ -808,7 +781,7 @@ fun NowPlayingScreen(
                                         isPlaying = playbackState.isPlaying,
                                         coverScale = coverBreathingScale,
                                         syncedLines = syncedLines,
-                                        positionMs = smoothPositionMs,
+                                        positionMs = playbackState.positionMs,
                                         lyricOffsetMs = playbackState.lyricOffsetMs,
                                         accentColor = SaltTheme.colors.highlight,
                                         textColor = SaltTheme.colors.text,
@@ -907,9 +880,9 @@ fun NowPlayingScreen(
                         Text(
                             text = metaTrack.title,
                             color = fgPrimary,
-                            fontSize = 20.sp,
+                            fontSize = if (compact) 18.sp else 22.sp,
                             fontWeight = FontWeight.Bold,
-                            maxLines = 1,
+                            maxLines = if (compact) 1 else 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         Spacer(modifier = Modifier.height(4.dp))
@@ -954,7 +927,7 @@ fun NowPlayingScreen(
                 IconButton(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        coroutineScope.launch {
+                        if (!reducedMotion) coroutineScope.launch {
                             heartBtnScale.snapTo(1f)
                             heartBtnScale.animateTo(1.26f, tween(90))
                             heartBtnScale.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium))
@@ -1021,7 +994,7 @@ fun NowPlayingScreen(
             // Interactive Waveform Seek Bar with floating lyric preview & slide-up cancel
             com.helium.musicplayer.ui.components.WaveformSeekBar(
                 trackId = track.id,
-                positionMs = smoothPositionMs,
+                positionMs = playbackState.positionMs,
                 durationMs = playbackState.durationMs,
                 syncedLines = syncedLines,
                 lyricOffsetMs = playbackState.lyricOffsetMs,
@@ -1038,7 +1011,7 @@ fun NowPlayingScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = formatDuration(smoothPositionMs),
+                    text = formatDuration(playbackState.positionMs),
                     color = fgSecondary,
                     fontSize = 12.sp
                 )
@@ -1085,7 +1058,7 @@ fun NowPlayingScreen(
                 }
                 Box(
                     modifier = Modifier
-                        .size(66.dp)
+                        .size(if (compact) 56.dp else 66.dp)
                         .graphicsLayer {
                             scaleX = playBtnScale.value
                             scaleY = playBtnScale.value
@@ -1094,7 +1067,7 @@ fun NowPlayingScreen(
                         .background(if (isImmersivePortrait) Color.White else SaltTheme.colors.highlight)
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            coroutineScope.launch {
+                            if (!reducedMotion) coroutineScope.launch {
                                 playBtnScale.animateTo(0.90f, tween(70))
                                 playBtnScale.animateTo(1f, spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMedium))
                             }
@@ -2039,8 +2012,9 @@ private fun LyricsPanel(
                 var selectedLineIndex by remember(trackId) { mutableStateOf<Int?>(null) }
                 var manualScrollHold by remember(trackId) { mutableStateOf(false) }
 
-                LaunchedEffect(listState.isScrollInProgress) {
-                    if (listState.isScrollInProgress) {
+                val dragging by listState.interactionSource.collectIsDraggedAsState()
+                LaunchedEffect(dragging) {
+                    if (dragging) {
                         manualScrollHold = true
                     } else if (manualScrollHold) {
                         delay(5000L)
@@ -2089,6 +2063,11 @@ private fun LyricsPanel(
                         key = { idx, line -> "${idx}_${line.timestampMs}" }
                     ) { index, line ->
                         val isActive = index == activeIndex
+                        val sweep by animateFloatAsState(
+                            if (isActive) activeLineProgress else 0f,
+                            tween(if (isActive && index != selectedLineIndex) 220 else 0),
+                            label = "lyricSweep"
+                        )
                         val isSelected = index == selectedLineIndex
                         val lineScale by animateFloatAsState(
                             targetValue = if (isActive) 1.07f else 1.0f,
@@ -2098,7 +2077,9 @@ private fun LyricsPanel(
                         val lineAlpha by animateFloatAsState(
                             targetValue = when {
                                 isActive || isSelected -> 1.0f
-                                else -> 0.46f
+                                kotlin.math.abs(index - activeIndex) == 1 -> 0.68f
+                                kotlin.math.abs(index - activeIndex) == 2 -> 0.50f
+                                else -> 0.35f
                             },
                             animationSpec = tween(220),
                             label = "lyricAlpha"
@@ -2182,7 +2163,7 @@ private fun LyricsPanel(
                                     if (isActive) {
                                         com.helium.musicplayer.ui.components.KaraokeLyricText(
                                             text = line.text,
-                                            progress = activeLineProgress,
+                                            progress = sweep,
                                             filledColor = activeFillColor,
                                             unfilledColor = activeUnfilledColor,
                                             fontSize = if (leftAligned) 20.sp else 18.sp,

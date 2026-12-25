@@ -291,7 +291,7 @@ fun SettingsScreen(
             SettingsSearchEntry("播完自动续播 (Autoplay ∞)", "队列播完自动衔接相似歌曲", "播放 续播 自动续播 autoplay xubo", SettingsSubPage.PLAYBACK),
             SettingsSearchEntry("打开应用时播放策略", "打开时摆好暂停或直接接着放", "启动 恢复 摆好暂停 接着放 qidong", SettingsSubPage.PLAYBACK),
             SettingsSearchEntry("蓝牙 / 车载歌词与原子随身听", "蓝牙歌词推送、vivo OriginOS 适配", "蓝牙 车载 vivo 原子随身听 原子岛 ly gc", SettingsSubPage.PLAYBACK),
-            SettingsSearchEntry("交叉淡化 (Crossfade) 与同专辑跳过", "切歌淡入淡出秒数与同专辑无缝", "声音 交叉淡化 淡入淡出 切歌 crossfade jcdh", SettingsSubPage.SOUND),
+            SettingsSearchEntry("切歌淡入淡出 与同专辑跳过", "切歌淡入淡出秒数与同专辑无缝", "声音 淡入淡出 淡入淡出 切歌 crossfade jcdh", SettingsSubPage.SOUND),
             SettingsSearchEntry("ReplayGain 音量均衡与均衡器", "单曲/专辑响度均衡、频段均衡器", "声音 均衡器 音量均衡 replaygain eq jhq yljh", SettingsSubPage.SOUND),
             SettingsSearchEntry("离线模式与离线下载中心", "纯离线零请求、已下载管理、缓存标记", "离线 下载 缓存 标记 空间 lixian hc xz", SettingsSubPage.OFFLINE_CACHE),
             SettingsSearchEntry("流媒体与封面缓存上限", "清理缓存、设置 512MB~4GB 上限", "缓存 清理 空间 cache hc ql", SettingsSubPage.OFFLINE_CACHE),
@@ -544,8 +544,8 @@ fun SettingsScreen(
                         val soundSub = buildString {
                             append(
                                 if (preferences.crossfadeDurationSec > 0) {
-                                    "交叉淡化 ${preferences.crossfadeDurationSec} 秒"
-                                } else "交叉淡化 关"
+                                    "淡入淡出 ${preferences.crossfadeDurationSec} 秒"
+                                } else "淡入淡出 关"
                             )
                             append(" · 音量均衡 ${preferences.replayGainMode.label}")
                         }
@@ -854,7 +854,7 @@ fun SettingsScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = "切歌淡入淡出 (Crossfade)",
+                                    text = "切歌淡入淡出",
                                     color = SaltTheme.colors.subText,
                                     style = SaltTheme.textStyles.sub
                                 )
@@ -877,7 +877,7 @@ fun SettingsScreen(
                                 ItemSwitcher(
                                     state = preferences.crossfadeSkipSameAlbum,
                                     onChange = onToggleCrossfadeSkipSameAlbum,
-                                    text = "同专辑连播自动跳过交叉淡化",
+                                    text = "同专辑连播自动跳过淡入淡出",
                                     sub = "顺序听整张专辑或现场 Live 时保持曲目间原本衔接，不强行淡入淡出"
                                 )
                             }

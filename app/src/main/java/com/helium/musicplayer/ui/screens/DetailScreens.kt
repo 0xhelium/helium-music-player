@@ -671,6 +671,8 @@ private fun ArtistAvatarPickerSheet(
 @OptIn(UnstableSaltUiApi::class)
 @Composable
 fun PlaylistDetailScreen(
+    autoOffline: Boolean,
+    onAutoOffline: () -> Unit,
     state: PlaylistDetailUiState,
     currentTrackId: String?,
     isPlaying: Boolean = false,
@@ -748,6 +750,12 @@ fun PlaylistDetailScreen(
                                 Button(
                                     onClick = { onDownloadAll(state.tracks, playlist.name) },
                                     text = "离线下载整张歌单",
+                                    type = ButtonType.Sub,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Button(
+                                    onClick = onAutoOffline,
+                                    text = if (autoOffline) "自动补齐下载已开启 · 关闭" else "自动下载歌单新增歌曲",
                                     type = ButtonType.Sub,
                                     modifier = Modifier.fillMaxWidth()
                                 )

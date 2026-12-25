@@ -1,6 +1,9 @@
 package com.helium.musicplayer
 
 import android.app.Application
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import java.io.IOException
 import android.content.Context
 import coil.ImageLoader
 import coil.ImageLoaderFactory
@@ -22,9 +25,22 @@ import java.util.concurrent.TimeUnit
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
 
+    val serverConfigStore = ServerConfigStore(appContext)
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val offline = serverConfigStore.preferencesFlow.map { it.offlineModeEnabled }
+        .stateIn(appScope, SharingStarted.Eagerly, null)
+
+    // Wait for persisted preferences on the HTTP worker before the first request.
+    private val offlineGuard = okhttp3.Interceptor { chain ->
+        val blocked = offline.value ?: runBlocking { offline.filterNotNull().first() }
+        if (blocked) throw IOException("纯离线模式下无法联网")
+        chain.proceed(chain.request())
+    }
+
     val authHeaderStore: RemoteAuthHeaderStore = RemoteAuthHeaderStore()
 
     val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .addInterceptor(offlineGuard)
         .addInterceptor(authHeaderStore.createInterceptor())
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -39,6 +55,7 @@ class AppContainer(context: Context) {
      * keep NAT/reverse-proxy connections alive.
      */
     val streamHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .addInterceptor(offlineGuard)
         .addInterceptor(authHeaderStore.createInterceptor())
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.SECONDS)
@@ -47,8 +64,18 @@ class AppContainer(context: Context) {
         .retryOnConnectionFailure(true)
         .build()
 
+    init {
+        appScope.launch {
+            offline.filterNotNull().collect { blocked ->
+                if (blocked) {
+                    httpClient.dispatcher.cancelAll()
+                    streamHttpClient.dispatcher.cancelAll()
+                }
+            }
+        }
+    }
+
     val database: HeliumDatabase = HeliumDatabase.create(appContext)
-    val serverConfigStore: ServerConfigStore = ServerConfigStore(appContext)
     val networkMonitor: NetworkQualityMonitor = NetworkQualityMonitor(appContext)
     val audioCacheManager: AudioCacheManager = AudioCacheManager(appContext)
     val equalizerController: EqualizerController = EqualizerController()

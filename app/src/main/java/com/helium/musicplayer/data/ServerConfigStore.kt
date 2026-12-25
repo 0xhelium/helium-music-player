@@ -50,6 +50,8 @@ data class AppPreferences(
     val deepSeekBaseUrl: String = DEFAULT_DEEPSEEK_BASE_URL,
     val deepSeekModel: String = DEFAULT_DEEPSEEK_MODEL,
     val deepSeekCandidateLimit: Int = DEFAULT_DEEPSEEK_CANDIDATE_LIMIT,
+    val autoOfflinePlaylists: Set<String> = emptySet(),
+    val smartRules: List<SmartRule> = emptyList(),
     val offlineModeEnabled: Boolean = false,
     val autoplayEnabled: Boolean = true,
     val startupAutoResume: Boolean = false,
@@ -120,6 +122,8 @@ class ServerConfigStore(private val context: Context) {
         val DEEPSEEK_BASE_URL = stringPreferencesKey("deepseek_base_url")
         val DEEPSEEK_MODEL = stringPreferencesKey("deepseek_model")
         val DEEPSEEK_CANDIDATE_LIMIT = intPreferencesKey("deepseek_candidate_limit")
+        val AUTO_OFFLINE = androidx.datastore.preferences.core.stringSetPreferencesKey("auto_offline_playlists")
+        val RULES = stringPreferencesKey("smart_rules")
         val OFFLINE_MODE_ENABLED = booleanPreferencesKey("offline_mode_enabled")
         val AUTOPLAY_ENABLED = booleanPreferencesKey("autoplay_enabled")
         val STARTUP_AUTO_RESUME = booleanPreferencesKey("startup_auto_resume")
@@ -216,6 +220,8 @@ class ServerConfigStore(private val context: Context) {
                 ?.takeIf { it.isNotBlank() } ?: AppPreferences.DEFAULT_DEEPSEEK_MODEL,
             deepSeekCandidateLimit = (prefs[Keys.DEEPSEEK_CANDIDATE_LIMIT]
                 ?: AppPreferences.DEFAULT_DEEPSEEK_CANDIDATE_LIMIT).coerceIn(150, 500),
+            autoOfflinePlaylists = prefs[Keys.AUTO_OFFLINE].orEmpty(),
+            smartRules = readRules(prefs),
             offlineModeEnabled = prefs[Keys.OFFLINE_MODE_ENABLED] ?: false,
             autoplayEnabled = prefs[Keys.AUTOPLAY_ENABLED] ?: true,
             startupAutoResume = prefs[Keys.STARTUP_AUTO_RESUME] ?: false,
@@ -347,6 +353,26 @@ class ServerConfigStore(private val context: Context) {
 
     suspend fun setStreamCacheLimitMb(limitMb: Int) {
         context.heliumDataStore.edit { it[Keys.STREAM_CACHE_LIMIT_MB] = limitMb }
+    }
+
+    private fun readRules(prefs: Preferences): List<SmartRule> =
+        runCatching { kotlinx.serialization.json.Json.decodeFromString<List<SmartRule>>(prefs[Keys.RULES] ?: "[]") }
+            .getOrDefault(emptyList())
+
+    suspend fun updateRule(rule: SmartRule, remove: Boolean) {
+        context.heliumDataStore.edit { prefs ->
+            val rest = readRules(prefs).filterNot { it.name == rule.name }
+            prefs[Keys.RULES] = kotlinx.serialization.json.Json.encodeToString(
+                kotlinx.serialization.builtins.ListSerializer(SmartRule.serializer()), if (remove) rest else rest + rule
+            )
+        }
+    }
+
+    suspend fun setAutoOffline(id: String, enabled: Boolean) {
+        context.heliumDataStore.edit { prefs ->
+            val old = prefs[Keys.AUTO_OFFLINE].orEmpty()
+            prefs[Keys.AUTO_OFFLINE] = if (enabled) old + id else old - id
+        }
     }
 
     suspend fun setOfflineModeEnabled(enabled: Boolean) {

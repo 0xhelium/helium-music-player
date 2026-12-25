@@ -340,6 +340,7 @@ fun TrackRow(
             .graphicsLayer { alpha = if (isDimmedOffline) 0.42f else 1f }
             .combinedClickable(
                 onClick = onClick,
+                enabled = !isDimmedOffline,
                 onLongClick = if (hasMenu) {
                     {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -530,6 +531,7 @@ fun TrackRow(
 
 @Composable
 fun MiniPlayerBar(
+    onDragProgress: (Float) -> Unit = {},
     playbackState: PlaybackUiState,
     style: com.helium.musicplayer.core.model.MiniPlayerStyle = com.helium.musicplayer.core.model.MiniPlayerStyle.FROSTED_GLASS,
     showLyrics: Boolean = false,
@@ -550,6 +552,8 @@ fun MiniPlayerBar(
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val reducedMotion = com.helium.musicplayer.ui.theme.rememberReducedMotionEnabled()
+    val heightDp = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
+    val openingHeight = with(androidx.compose.ui.platform.LocalDensity.current) { heightDp.dp.toPx().coerceAtLeast(1f) }
     val dragOffsetX = remember { Animatable(0f) }
     var thresholdHapticFired by remember { mutableStateOf(false) }
     var verticalDragTotal by remember { mutableFloatStateOf(0f) }
@@ -716,18 +720,27 @@ fun MiniPlayerBar(
                 color = containerBorderColor,
                 shape = shape
             )
-            .pointerInput(track.id) {
-                detectVerticalDragGestures(
-                    onDragStart = { verticalDragTotal = 0f },
-                    onVerticalDrag = { _, delta -> verticalDragTotal += delta },
-                    onDragEnd = {
-                        if (verticalDragTotal < -45f) {
-                            onOpenNowPlaying()
-                        }
-                        verticalDragTotal = 0f
-                    },
-                    onDragCancel = { verticalDragTotal = 0f }
-                )
+            .pointerInput(track.id, reducedMotion) {
+                try {
+                    detectVerticalDragGestures(
+                        onDragStart = { verticalDragTotal = 0f },
+                        onVerticalDrag = { change, delta ->
+                            change.consume()
+                            verticalDragTotal = (verticalDragTotal - delta).coerceAtLeast(0f)
+                            onDragProgress((verticalDragTotal / openingHeight).coerceIn(0f, 1f))
+                        },
+                        onDragEnd = {
+                            if (verticalDragTotal >= 56.dp.toPx()) {
+                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                onOpenNowPlaying()
+                            }
+                            onDragProgress(0f)
+                        },
+                        onDragCancel = { onDragProgress(0f) }
+                    )
+                } finally {
+                    onDragProgress(0f)
+                }
             }
             .clickable(onClick = onOpenNowPlaying)
     ) {

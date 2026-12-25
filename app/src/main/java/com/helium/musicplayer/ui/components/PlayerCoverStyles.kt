@@ -423,8 +423,9 @@ private fun CdJewelCaseCoverView(
     modifier: Modifier = Modifier
 ) {
     val discRotation = remember { Animatable(0f) }
-    LaunchedEffect(isPlaying, track.id) {
-        if (isPlaying) {
+    val reduced = com.helium.musicplayer.ui.theme.rememberReducedMotionEnabled()
+    LaunchedEffect(isPlaying, track.id, reduced) {
+        if (isPlaying && !reduced) {
             while (true) {
                 val start = discRotation.value % 360f
                 discRotation.snapTo(start)

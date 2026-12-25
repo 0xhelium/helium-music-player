@@ -70,6 +70,7 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
 data class MonthlyReportData(
+    val days: Int = 30,
     val totalPlays: Int = 0,
     val totalHours: Float = 0f,
     val uniqueArtists: Int = 0,
@@ -250,7 +251,7 @@ object ShareCardGenerator {
         var y = pad + 88f
         canvas.drawText("HELIUM MUSIC · $monthStr", left, y, headerPaint)
         y += 74f
-        canvas.drawText("近 30 天听歌小报", left, y, bigTitlePaint)
+        canvas.drawText("近 ${data.days} 天听歌小报", left, y, bigTitlePaint)
         y += 46f
         canvas.drawText(data.peakInsight.take(32), left, y, subPaint)
         y += 56f
@@ -677,6 +678,7 @@ fun LyricPosterSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MonthlyReportSheet(
+    onSelectDays: (Int) -> Unit,
     report: MonthlyReportData,
     onDismiss: () -> Unit,
     onFeedback: (String) -> Unit
@@ -706,7 +708,12 @@ fun MonthlyReportSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("近 30 天听歌小报", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterPill(label = "近 30 天", selected = report.days == 30, onClick = { onSelectDays(30) })
+                    FilterPill(label = "近一年", selected = report.days == 365, onClick = { onSelectDays(365) })
+                }
+            }
+            Row {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterPill(label = "暖沙浅色", selected = !darkCard, onClick = { darkCard = false })
                     FilterPill(label = "炭黑深色", selected = darkCard, onClick = { darkCard = true })
@@ -727,7 +734,7 @@ fun MonthlyReportSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "HELIUM MUSIC · 听歌月报",
+                    text = "HELIUM MUSIC · 近 ${report.days} 天",
                     color = SaltTheme.colors.highlight,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
@@ -796,7 +803,7 @@ fun MonthlyReportSheet(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("保存月报图", color = SaltTheme.colors.highlight, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text("保存报告图", color = SaltTheme.colors.highlight, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                 }
                 Row(
                     modifier = Modifier
@@ -806,7 +813,7 @@ fun MonthlyReportSheet(
                         .clickable {
                             scope.launch {
                                 val bmp = ShareCardGenerator.renderMonthlyReportBitmap(report, darkCard, accentInt)
-                                ShareCardGenerator.shareBitmap(context, bmp, "helium_monthly_share", "分享听歌月报")
+                                ShareCardGenerator.shareBitmap(context, bmp, "helium_monthly_share", "分享听歌报告")
                                 onDismiss()
                             }
                         }
@@ -821,7 +828,7 @@ fun MonthlyReportSheet(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("分享月报", color = SaltTheme.colors.onHighlight, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text("分享报告", color = SaltTheme.colors.onHighlight, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                 }
             }
         }

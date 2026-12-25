@@ -381,7 +381,7 @@ class LibraryRepository(
         servers: List<ServerConfig>,
         localEnabled: Boolean,
         sourceFilter: String,
-        isStreamCached: (String) -> Boolean
+        isStreamCached: (Track) -> Boolean
     ): LibrarySnapshot {
         val sources = resolveSources(servers, localEnabled, sourceFilter)
         val allowedSourceIds = sources.map { it.sourceId }.toSet()
@@ -398,7 +398,7 @@ class LibraryRepository(
             .map { it.toDomain(offlineMap) }
             .filter { t ->
                 t.sourceType != SourceType.LOCAL &&
-                    (t.isDownloadedOffline || isStreamCached(t.id))
+                    (t.isDownloadedOffline || isStreamCached(t))
             }
 
         val knownIds = HashSet<String>(localTracks.size + cachedRemoteTracks.size).apply {
@@ -412,7 +412,7 @@ class LibraryRepository(
             .filter { entity ->
                 entity.trackId !in knownIds &&
                     (sourceFilter == AppPreferences.SOURCE_FILTER_ALL || entity.sourceId in allowedSourceIds) &&
-                    File(entity.localPath).exists()
+                    entity.trackId in offlineMap
             }
             .map { entity -> entity.toOfflineTrack(serverById[entity.sourceId]) }
 
@@ -484,26 +484,26 @@ class LibraryRepository(
         inMemoryAlbums: List<Album> = emptyList(),
         inMemoryArtists: List<Artist> = emptyList(),
         inMemoryPlaylists: List<Playlist> = emptyList()
-    ): SearchResult {
+    ): SearchResult = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
         val q = query.trim()
-        if (q.isEmpty()) return SearchResult()
+        if (q.isEmpty()) return@withContext SearchResult()
         val offlineMap = offlineDownloadManager?.getOfflinePathMap().orEmpty()
-        val pinyinTracks = inMemoryTracks.filter { t ->
+        val pinyinTracks = inMemoryTracks.asSequence().filter { t ->
             com.helium.musicplayer.core.util.PinyinMatcher.matches(t.title, q) ||
                 com.helium.musicplayer.core.util.PinyinMatcher.matches(t.artist, q) ||
                 com.helium.musicplayer.core.util.PinyinMatcher.matches(t.album, q)
-        }.take(120)
-        val pinyinAlbums = inMemoryAlbums.filter { a ->
+        }.take(120).toList()
+        val pinyinAlbums = inMemoryAlbums.asSequence().filter { a ->
             com.helium.musicplayer.core.util.PinyinMatcher.matches(a.title, q) ||
                 com.helium.musicplayer.core.util.PinyinMatcher.matches(a.artist, q)
-        }.take(40)
-        val pinyinArtists = inMemoryArtists.filter { ar ->
+        }.take(40).toList()
+        val pinyinArtists = inMemoryArtists.asSequence().filter { ar ->
             com.helium.musicplayer.core.util.PinyinMatcher.matches(ar.name, q)
-        }.take(30)
-        val pinyinPlaylists = inMemoryPlaylists.filter { pl ->
+        }.take(30).toList()
+        val pinyinPlaylists = inMemoryPlaylists.asSequence().filter { pl ->
             com.helium.musicplayer.core.util.PinyinMatcher.matches(pl.name, q)
-        }.take(20)
-        return SearchResult(
+        }.take(20).toList()
+        SearchResult(
             tracks = pinyinTracks.applyOfflinePaths(offlineMap),
             albums = pinyinAlbums,
             artists = pinyinArtists,
@@ -520,12 +520,13 @@ class LibraryRepository(
         inMemoryTracks: List<Track> = emptyList(),
         inMemoryAlbums: List<Album> = emptyList(),
         inMemoryArtists: List<Artist> = emptyList(),
-        inMemoryPlaylists: List<Playlist> = emptyList()
+        inMemoryPlaylists: List<Playlist> = emptyList(),
+        localResult: SearchResult? = null
     ): SearchResult = coroutineScope {
         val q = query.trim()
         if (q.isEmpty()) return@coroutineScope SearchResult()
         val offlineMap = offlineDownloadManager?.getOfflinePathMap().orEmpty()
-        val instant = searchLocalInstant(
+        val instant = localResult ?: searchLocalInstant(
             query = q,
             inMemoryTracks = inMemoryTracks,
             inMemoryAlbums = inMemoryAlbums,

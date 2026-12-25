@@ -80,6 +80,7 @@ class PlaybackController(
     private var lastProgressSampleWallMs: Long = 0L
     private var lastPersistedListenedMs: Long = 0L
     private var loadedLyricsTrackId: String? = null
+    private var roaming = false
     private var prefetchedForTrackId: String? = null
     private var autoplayTriggeredForTrackId: String? = null
     private var lastWidgetTrackId: String? = null
@@ -116,6 +117,11 @@ class PlaybackController(
 
     private val playerListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
+            if (events.contains(Player.EVENT_IS_PLAYING_CHANGED) && !player.isPlaying && player.mediaItemCount > 0) {
+                schedulePersistSnapshot()
+            }
+            if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
+                    Player.EVENT_REPEAT_MODE_CHANGED)) prefetchedForTrackId = null
             syncFromPlayer(player)
         }
 
@@ -215,7 +221,7 @@ class PlaybackController(
             val isRecoverableIo = isRecoverablePlaybackError(error)
             val canAutoRetry = mc != null &&
                 current != null &&
-                !offlineModeEnabled &&
+                !offlineModeEnabled && !current.isDownloadedOffline && current.sourceType != SourceType.LOCAL &&
                 isRecoverableIo &&
                 consecutiveErrorRetries < MAX_AUTO_RECOVERY_RETRIES
 
@@ -234,7 +240,7 @@ class PlaybackController(
                 recoveryJob = scope.launch {
                     delay(delayMs)
                     val activeMc = controller ?: return@launch
-                    val stillSameTrack = findCurrentTrack(activeMc)?.id == current!!.id
+                    val stillSameTrack = findCurrentTrack(activeMc)?.id == current.id
                     if (!stillSameTrack) return@launch
                     recoverTrackPlayback(
                         mc = activeMc,
@@ -279,7 +285,13 @@ class PlaybackController(
                 crossfadeSkipSameAlbum = prefs.crossfadeSkipSameAlbum
                 autoplayEnabled = prefs.autoplayEnabled
                 startupAutoResume = prefs.startupAutoResume
+                val enteringOffline = prefs.offlineModeEnabled && !offlineModeEnabled
                 offlineModeEnabled = prefs.offlineModeEnabled
+                if (enteringOffline) {
+                    recoveryJob?.cancel()
+                    autoplayJob?.cancel()
+                    pruneNetworkItems()
+                }
                 playbackSpeed = prefs.playbackSpeed
                 controller?.setPlaybackSpeed(playbackSpeed)
                 _state.update {
@@ -340,8 +352,15 @@ class PlaybackController(
     }
 
     private suspend fun restoreSavedPlayback(mc: MediaController) {
-        val snapshot = configStore.loadPlaybackSnapshot() ?: return
-        if (snapshot.queue.isEmpty()) return
+        val generation = queueGeneration
+        val saved = configStore.loadPlaybackSnapshot() ?: return
+        val snapshot = if (offlineModeEnabled) {
+            val playable = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                offlineQueue(saved.queue, saved.currentIndex, ::availableOffline)
+            } ?: return
+            saved.copy(queue = playable.first, currentIndex = playable.second)
+        } else saved
+        if (generation != queueGeneration || mc.mediaItemCount > 0 || snapshot.queue.isEmpty()) return
         val safeIdx = snapshot.currentIndex.coerceIn(0, snapshot.queue.lastIndex)
         activeQueue = snapshot.queue
         mc.setMediaItems(snapshot.queue.map { it.toMediaItem() }, safeIdx, snapshot.positionMs.coerceAtLeast(0L))
@@ -364,7 +383,56 @@ class PlaybackController(
         }
     }
 
-    fun playQueue(tracks: List<Track>, startIndex: Int = 0) {
+    private fun pruneNetworkItems() {
+        val mc = controller ?: return
+        val original = activeQueue
+        scope.launch {
+            val unavailable = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                original.indices.filterNot { availableOffline(original[it]) }
+            }
+            if (!offlineModeEnabled || original !== activeQueue || unavailable.isEmpty()) return@launch
+            val current = mc.currentMediaItemIndex
+            if (current in unavailable) mc.pause()
+            if (unavailable.size == original.size) {
+                _state.update { it.copy(errorMessage = "当前队列暂无可离线播放的歌曲") }
+                return@launch
+            }
+            val skip = unavailable.toSet()
+            val remaining = original.filterIndexed { index, _ -> index !in skip }
+            val index = (current - unavailable.count { it < current }).coerceIn(remaining.indices)
+            activeQueue = remaining
+            mc.setMediaItems(remaining.map { it.toMediaItem() }, index, if (current in skip) 0L else mc.currentPosition)
+            mc.prepare()
+            syncFromPlayer(mc)
+            schedulePersistSnapshot()
+            _state.update { it.copy(errorMessage = "离线模式已跳过 ${unavailable.size} 首未完整缓存的歌曲") }
+        }
+    }
+
+    private fun availableOffline(track: Track): Boolean = when {
+        track.sourceType == SourceType.LOCAL -> true
+        track.isDownloadedOffline -> java.io.File(track.offlineFilePath!!).isFile
+        else -> audioCacheManager?.isComplete(track) == true
+    }
+
+    fun playQueue(tracks: List<Track>, startIndex: Int = 0, privateRoam: Boolean = false) {
+        roaming = privateRoam
+        if (!offlineModeEnabled) return startQueue(tracks, startIndex)
+        if (tracks.isEmpty()) return
+        val generation = ++queueGeneration
+        scope.launch {
+            val index = startIndex.coerceIn(tracks.indices)
+            val selection = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                offlineQueue(tracks, index, ::availableOffline)
+            }
+            if (generation != queueGeneration) return@launch
+            if (selection == null) {
+                _state.update { it.copy(errorMessage = "这首歌未完整缓存，请联网后下载") }
+            } else startQueue(selection.first, selection.second)
+        }
+    }
+
+    private fun startQueue(tracks: List<Track>, startIndex: Int) {
         if (tracks.isEmpty()) return
         val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
         flushCurrentTrackListenedDuration()
@@ -433,6 +501,7 @@ class PlaybackController(
             scope.launch { syncExternalQueue(tracks, startIndex) }
             return
         }
+        roaming = false
         val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
         flushCurrentTrackListenedDuration()
         queueGeneration++
@@ -557,6 +626,7 @@ class PlaybackController(
     }
 
     fun clearQueue() {
+        roaming = false
         flushCurrentTrackListenedDuration()
         queueGeneration++
         fadeJob?.cancel()
@@ -624,6 +694,8 @@ class PlaybackController(
             mc.pause()
             mc.volume = baseLinearVolume
             flushCurrentTrackListenedDuration()
+            syncFromPlayer(mc)
+            schedulePersistSnapshot()
         }
     }
 
@@ -745,7 +817,7 @@ class PlaybackController(
     ) {
         _state.update { it.copy(isBuffering = true, isRecovering = true) }
         val refreshedTrack = kotlinx.coroutines.withContext(Dispatchers.IO) {
-            if (evictCache) {
+            if (evictCache && !offlineModeEnabled && !track.isDownloadedOffline && track.sourceType != SourceType.LOCAL) {
                 audioCacheManager?.evictTrackCache(track.id, AudioCacheManager.buildCacheKey(track))
             }
             if (!offlineModeEnabled && track.sourceType != SourceType.LOCAL && !track.isDownloadedOffline) {
@@ -756,6 +828,7 @@ class PlaybackController(
             }
         }
 
+        if (mc.currentMediaItem?.mediaId != track.id) return
         // Update queue snapshot if stream URL changed
         if (refreshedTrack.streamUrl != track.streamUrl) {
             activeQueue = activeQueue.map { if (it.id == refreshedTrack.id) refreshedTrack else it }
@@ -806,11 +879,12 @@ class PlaybackController(
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
             PlaybackException.ERROR_CODE_TIMEOUT,
             PlaybackException.ERROR_CODE_UNSPECIFIED -> true
-            else -> true // Always try at least cache-eviction + URL refresh before giving up
+            else -> false
         }
     }
 
     private fun friendlyErrorSummary(error: PlaybackException): String {
+        if (offlineModeEnabled) return "离线播放失败，请检查本地文件或重新下载整首歌曲"
         return when (error.errorCode) {
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> "网络连接中断"
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "服务器响应超时"
@@ -1241,7 +1315,7 @@ class PlaybackController(
     }
 
     private fun maybePrefetchUpcoming(mc: MediaController, positionMs: Long, durationMs: Long) {
-        if (offlineModeEnabled) return
+        if (offlineModeEnabled || !mc.isPlaying || mc.repeatMode == Player.REPEAT_MODE_ONE) return
         val cacheMgr = audioCacheManager ?: return
         val client = httpClient ?: return
         val current = _state.value.currentTrack ?: return
@@ -1251,11 +1325,8 @@ class PlaybackController(
         if (positionMs < (durationMs * 0.55).toLong() && remaining > 35_000L) return
 
         prefetchedForTrackId = current.id
-        val idx = mc.currentMediaItemIndex
-        val upcoming = buildList {
-            activeQueue.getOrNull(idx + 1)?.let { add(it) }
-            activeQueue.getOrNull(idx + 2)?.let { add(it) }
-        }
+        val nextIndex = mc.nextMediaItemIndex
+        val upcoming = listOfNotNull(activeQueue.getOrNull(nextIndex))
         if (upcoming.isEmpty()) return
         scope.launch(Dispatchers.IO) {
             upcoming.forEach { nextTrack ->
@@ -1271,7 +1342,7 @@ class PlaybackController(
         if (crossfadeSkipSameAlbum && mc.repeatMode != Player.REPEAT_MODE_ONE) {
             val curIdx = mc.currentMediaItemIndex
             val curTrack = activeQueue.getOrNull(curIdx)
-            val nextTrack = activeQueue.getOrNull(curIdx + 1)
+            val nextTrack = activeQueue.getOrNull(mc.nextMediaItemIndex)
             if (isSameAlbum(curTrack, nextTrack)) {
                 if (kotlin.math.abs(mc.volume - baseLinearVolume) > 0.05f) {
                     mc.volume = baseLinearVolume
@@ -1332,11 +1403,12 @@ class PlaybackController(
     }
 
     private fun maybeTriggerAutoplayIfNeeded(currentTrack: Track) {
-        if (!autoplayEnabled) return
+        if (offlineModeEnabled) return
+        if (!autoplayEnabled && !roaming) return
         val mc = controller ?: return
         if (mc.repeatMode != Player.REPEAT_MODE_OFF) return
-        val idx = mc.currentMediaItemIndex
-        if (idx < activeQueue.lastIndex - 1) return
+        val next = mc.nextMediaItemIndex
+        if (next >= 0 && next != mc.currentTimeline.getLastWindowIndex(mc.shuffleModeEnabled)) return
         if (autoplayTriggeredForTrackId == currentTrack.id) return
 
         autoplayTriggeredForTrackId = currentTrack.id
@@ -1345,7 +1417,16 @@ class PlaybackController(
         autoplayJob = scope.launch {
             _state.update { it.copy(isAppendingAutoplay = true) }
             val existingIds = activeQueue.map { it.id }.toSet()
-            val similar = libraryRepository.getSimilarTracks(
+            val similar = if (roaming) {
+                val pool = libraryCatalogSnapshot
+                kotlinx.coroutines.withContext(Dispatchers.Default) {
+                    val history = cacheDao?.getPlayHistorySince(System.currentTimeMillis() - 60L * 86400000L).orEmpty()
+                    com.helium.musicplayer.data.Discovery.roam(
+                        com.helium.musicplayer.data.Discovery.aggregate(pool).filterNot { it.id in existingIds },
+                        history, 15
+                    )
+                }
+            } else libraryRepository.getSimilarTracks(
                 seedTrack = currentTrack,
                 fallbackPool = libraryCatalogSnapshot,
                 excludeIds = existingIds,
@@ -1557,7 +1638,7 @@ class PlaybackController(
             val s = _state.value
             configStore.savePlaybackSnapshot(
                 SavedPlaybackSnapshot(
-                    queue = activeQueue,
+                    queue = s.queue,
                     currentIndex = s.currentIndex,
                     positionMs = s.positionMs,
                     shuffleEnabled = s.shuffleEnabled,
@@ -1938,4 +2019,18 @@ class PlaybackController(
         private const val LONG_AUDIO_THRESHOLD_MS = 15L * 60_000L // 15 minutes
         private const val MAX_AUTO_RECOVERY_RETRIES = 3
     }
+}
+
+internal fun offlineQueue(tracks: List<Track>, index: Int, available: (Track) -> Boolean): Pair<List<Track>, Int>? {
+    var selected = -1
+    val playable = buildList {
+        tracks.forEachIndexed { i, track ->
+            if (available(track)) {
+                if (i == index) selected = size
+                add(track)
+            }
+        }
+    }
+    if (selected < 0) return null
+    return playable to selected
 }

@@ -121,6 +121,7 @@ data class OfflineTrackEntity(
 )
 
 @Entity(tableName = "play_history")
+@kotlinx.serialization.Serializable
 data class PlayHistoryEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val trackId: String,
@@ -273,6 +274,19 @@ interface LibraryCacheDao {
 
     @Query("SELECT * FROM play_history WHERE playedAtMs >= :sinceMs ORDER BY playedAtMs DESC")
     suspend fun getPlayHistorySince(sinceMs: Long): List<PlayHistoryEntity>
+
+    @androidx.room.Transaction
+    suspend fun mergeHistory(rows: List<PlayHistoryEntity>): Int {
+        val known = getPlayHistorySince(0).mapTo(hashSetOf()) { it.trackId to it.playedAtMs }
+        var count = 0
+        for (row in rows) {
+            if (known.add(row.trackId to row.playedAtMs)) {
+                insertPlayHistory(row.copy(id = 0, coverArtUrl = null))
+                count++
+            }
+        }
+        return count
+    }
 
     @Query("DELETE FROM play_history")
     suspend fun clearPlayHistory()

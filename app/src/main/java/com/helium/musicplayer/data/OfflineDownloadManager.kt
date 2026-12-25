@@ -114,7 +114,7 @@ class OfflineDownloadManager(
                 if (cacheDao.getOfflineTrack(track.id) == null) {
                     if (runningJobs[track.id]?.isActive == true) continue
                     val currentStatus = _downloadTasks.value[track.id]?.status
-                    if (currentStatus == OfflineDownloadStatus.PAUSED) continue
+                    if (!canStartQueued(currentStatus)) continue
                     val job = launch {
                         try {
                             downloadTrackWithResume(track)
@@ -201,7 +201,7 @@ class OfflineDownloadManager(
 
     suspend fun getOfflinePathMap(): Map<String, String> = withContext(Dispatchers.IO) {
         cacheDao.getAllOfflineTracks()
-            .filter { File(it.localPath).exists() }
+            .filter { File(it.localPath).length() == it.fileSizeBytes && it.fileSizeBytes > 0 }
             .associate { it.trackId to it.localPath }
     }
 
@@ -218,6 +218,7 @@ class OfflineDownloadManager(
     }
 
     private suspend fun downloadTrackWithResume(track: Track): Boolean = withContext(Dispatchers.IO) {
+        if (!canStartQueued(_downloadTasks.value[track.id]?.status)) return@withContext false
         if (wifiOnlyEnabled && networkMonitor != null && !networkMonitor.isWifiConnected()) {
             updateTask(
                 OfflineDownloadTask(
@@ -260,9 +261,19 @@ class OfflineDownloadManager(
                     error("HTTP ${resp.code} ${resp.message}")
                 }
                 val isPartialAppend = resp.code == 206 && existingBytes > 0L
+                val rangedSize = if (resp.code == 206) {
+                    val range = resp.header("Content-Range").orEmpty()
+                    val total = range.substringAfterLast('/').toLongOrNull()
+                    if (total == null || !range.startsWith("bytes $existingBytes-")) {
+                        tmpFile.delete()
+                        error("服务器返回的断点不匹配，请重新下载")
+                    }
+                    total
+                } else null
                 val body = resp.body ?: error("响应体为空")
                 val contentLen = body.contentLength()
                 val totalBytes = when {
+                    rangedSize != null -> rangedSize
                     contentLen <= 0L -> -1L
                     isPartialAppend -> existingBytes + contentLen
                     else -> contentLen
@@ -299,6 +310,7 @@ class OfflineDownloadManager(
                     }
                 }
                 if (!isActive) throw CancellationException("Download paused or cancelled")
+                check(written > 0 && (totalBytes < 0 || written == totalBytes)) { "文件不完整，请继续下载" }
                 if (targetFile.exists()) targetFile.delete()
                 if (!tmpFile.renameTo(targetFile)) {
                     tmpFile.copyTo(targetFile, overwrite = true)
@@ -326,7 +338,7 @@ class OfflineDownloadManager(
                 true
             },
             onFailure = { err ->
-                if (err is CancellationException) {
+                if (err is CancellationException || !kotlinx.coroutines.currentCoroutineContext().isActive) {
                     // Keep PAUSED state set by pauseDownload() or removed by cancelDownload()
                     false
                 } else {
@@ -349,7 +361,12 @@ class OfflineDownloadManager(
     }
 
     private fun updateTask(task: OfflineDownloadTask) {
-        _downloadTasks.update { it + (task.track.id to task) }
+        _downloadTasks.update { tasks ->
+            val old = tasks[task.track.id]
+            if (task.status != OfflineDownloadStatus.QUEUED &&
+                (old == null || old.status == OfflineDownloadStatus.PAUSED)) tasks
+            else tasks + (task.track.id to task)
+        }
     }
 
     private fun sha256Short(text: String): String {
@@ -357,3 +374,5 @@ class OfflineDownloadManager(
         return digest.take(12).joinToString("") { "%02x".format(it) }
     }
 }
+
+internal fun canStartQueued(status: OfflineDownloadStatus?) = status == OfflineDownloadStatus.QUEUED

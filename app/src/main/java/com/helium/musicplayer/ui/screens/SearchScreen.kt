@@ -136,7 +136,8 @@ fun SearchScreen(
             .distinct()
     }
 
-    val filteredTracks = remember(state.result.tracks, selectedFacet, selectedSourceName) {
+    var mergeVersions by remember { mutableStateOf(false) }
+    val matchedTracks = remember(state.result.tracks, selectedFacet, selectedSourceName) {
         state.result.tracks.filter { t ->
             val matchFacet = when (selectedFacet) {
                 SearchFacetFilter.ALL -> true
@@ -146,6 +147,9 @@ fun SearchScreen(
             val matchSrc = selectedSourceName == null || t.sourceName == selectedSourceName
             matchFacet && matchSrc
         }
+    }
+    val filteredTracks = remember(matchedTracks, mergeVersions, cachedTrackIds) {
+        if (mergeVersions) com.helium.musicplayer.data.Discovery.aggregate(matchedTracks, cachedTrackIds) else matchedTracks
     }
     val filteredAlbums = remember(state.result.albums, selectedSourceName, selectedFacet) {
         if (selectedFacet != SearchFacetFilter.ALL) emptyList()
@@ -402,7 +406,14 @@ fun SearchScreen(
                     }
 
                     if ((selectedType == SearchTypeTab.ALL || selectedType == SearchTypeTab.TRACKS) && filteredTracks.isNotEmpty()) {
-                        item { ItemOuterTitle(text = "歌曲 (${filteredTracks.size})") }
+                        item {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.weight(1f)) { ItemOuterTitle(text = "歌曲 (${filteredTracks.size})") }
+                                androidx.compose.material3.TextButton(onClick = { mergeVersions = !mergeVersions }) {
+                                    Text(if (mergeVersions) "显示所有版本" else "合并跨源同曲", color = SaltTheme.colors.highlight)
+                                }
+                            }
+                        }
                         itemsIndexed(filteredTracks, key = { _, t -> "s_t_${t.id}" }) { index, track ->
                             Column(
                                 modifier = Modifier
