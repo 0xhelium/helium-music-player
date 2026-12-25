@@ -328,6 +328,7 @@ fun TrackRow(
     isDimmedOffline: Boolean = false,
     downloadProgress: Float? = null,
     trackNumberPrefix: Int? = null,
+    compact: Boolean = false,
     showSourceBadge: Boolean = true,
     modifier: Modifier = Modifier
 ) {
@@ -407,6 +408,7 @@ fun TrackRow(
             ) {
                 Text(
                     text = track.title,
+                    fontSize = if (compact) 14.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
                     color = if (isCurrent) SaltTheme.colors.highlight else SaltTheme.colors.text,
                     fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
@@ -466,7 +468,7 @@ fun TrackRow(
 
         Spacer(modifier = Modifier.width(6.dp))
 
-        Column(horizontalAlignment = Alignment.End) {
+        if (!compact) Column(horizontalAlignment = Alignment.End) {
             track.qualityBadge?.let { badge ->
                 Text(
                     text = badge,

@@ -245,6 +245,14 @@ fun AlbumDetailScreen(
 @Composable
 fun ArtistDetailScreen(
     state: ArtistDetailUiState,
+    libraryTracks: List<Track>,
+    currentId: String?,
+    isPlaying: Boolean,
+    onSelectAlbum: (Album?) -> Unit,
+    onPlay: (List<Track>, Int) -> Unit,
+    onQueue: (Track) -> Unit,
+    onNext: (Track) -> Unit,
+    onStar: (Track) -> Unit,
     onBack: () -> Unit,
     onOpenAlbum: (Album) -> Unit,
     onRefreshArtistInfo: () -> Unit = {},
@@ -270,149 +278,164 @@ fun ArtistDetailScreen(
             return
         }
 
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp)
-        ) {
-            val artist = state.artist
-            if (artist != null) {
-                item {
-                    val enrichment = state.enrichment
-                    val isManualOverride = enrichment?.sourceName == com.helium.musicplayer.data.metadata.MetadataEnrichmentService.MANUAL_SOURCE_NAME
-                    // Priority: 1) Manual override -> 2) Artist's own server cover -> 3) Auto-enriched -> 4) Album cover
-                    val avatarUrl = (if (isManualOverride) enrichment?.avatarUrl?.takeIf { it.isNotBlank() } else null)
-                        ?: artist.coverArtUrl?.takeIf { it.isNotBlank() }
-                        ?: enrichment?.avatarUrl?.takeIf { it.isNotBlank() }
-                        ?: state.albums.firstOrNull { !it.coverArtUrl.isNullOrBlank() }?.coverArtUrl
-                    val corners = com.helium.musicplayer.ui.theme.LocalHeliumCorners.current
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                            .clip(corners.cardShape)
-                            .background(SaltTheme.colors.subBackground)
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(64.dp)
-                                    .clip(corners.cardShape)
-                                    .clickable { showAvatarPicker = true }
-                            ) {
-                                CoverArt(
-                                    url = avatarUrl,
-                                    cacheKey = avatarUrl?.let { "artist_detail:${artist.name.trim().lowercase()}:$it" },
-                                    contentDescription = artist.name,
-                                    cornerRadius = corners.medium,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = artist.name,
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = buildString {
-                                        append("${state.albums.size} 张专辑")
-                                        when {
-                                            isManualOverride -> append(" · 头像：手动替换")
-                                            !artist.coverArtUrl.isNullOrBlank() -> append(" · 头像：曲库原图")
-                                            !enrichment?.sourceName.isNullOrBlank() -> append(" · 来源：${enrichment?.sourceName}")
-                                        }
-                                    },
-                                    color = SaltTheme.colors.subText,
-                                    fontSize = 11.sp
-                                )
-                            }
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                horizontalAlignment = Alignment.End
-                            ) {
-                                Text(
-                                    text = "更换头像",
-                                    color = SaltTheme.colors.text,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier
-                                        .clip(corners.smallShape)
-                                        .background(SaltTheme.colors.background)
-                                        .clickable { showAvatarPicker = true }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                                Text(
-                                    text = if (state.isLoadingEnrichment) "匹配中..." else "补全简介",
-                                    color = SaltTheme.colors.highlight,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier
-                                        .clip(corners.smallShape)
-                                        .background(SaltTheme.colors.highlight.copy(alpha = 0.14f))
-                                        .clickable(enabled = !state.isLoadingEnrichment, onClick = onRefreshArtistInfo)
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                        enrichment?.bio?.takeIf { it.isNotBlank() }?.let { bio ->
-                            Text(
-                                text = bio,
-                                color = SaltTheme.colors.subText,
-                                fontSize = 12.sp
-                            )
-                        }
-                    }
-                }
-            }
-
-            itemsIndexed(state.albums, key = { _, a -> a.id }) { index, album ->
+        val artist = state.artist ?: return
+        val selected = state.selectedAlbum
+        val songs = remember(artist, selected, state.albumTracks, libraryTracks) {
+            artistSongs(artist, selected, libraryTracks, state.albumTracks)
+        }
+        val height = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = (height * 0.25f).dp)) {
+            item {
+                val enrichment = state.enrichment
+                val isManualOverride = enrichment?.sourceName == com.helium.musicplayer.data.metadata.MetadataEnrichmentService.MANUAL_SOURCE_NAME
+                // Priority: 1) Manual override -> 2) Artist's own server cover -> 3) Auto-enriched -> 4) Album cover
+                val avatarUrl = (if (isManualOverride) enrichment?.avatarUrl?.takeIf { it.isNotBlank() } else null)
+                    ?: artist.coverArtUrl?.takeIf { it.isNotBlank() }
+                    ?: enrichment?.avatarUrl?.takeIf { it.isNotBlank() }
+                    ?: state.albums.firstOrNull { !it.coverArtUrl.isNullOrBlank() }?.coverArtUrl
+                val corners = com.helium.musicplayer.ui.theme.LocalHeliumCorners.current
                 Column(
                     modifier = Modifier
-                        .padding(horizontal = 12.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .clip(corners.cardShape)
                         .background(SaltTheme.colors.subBackground)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpenAlbum(album) }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        CoverArt(
-                            url = album.coverArtUrl,
-                            contentDescription = album.title,
-                            cornerRadius = 8.dp,
-                            isAlbumPlaceholder = true,
-                            modifier = Modifier.size(52.dp)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(corners.cardShape)
+                                .clickable { showAvatarPicker = true }
+                        ) {
+                            CoverArt(
+                                url = avatarUrl,
+                                cacheKey = avatarUrl?.let { "artist_detail:${artist.name.trim().lowercase()}:$it" },
+                                contentDescription = artist.name,
+                                cornerRadius = corners.medium,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = album.title,
-                                fontWeight = FontWeight.Medium,
+                                text = artist.name,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = buildString {
-                                    append("${album.songCount} 首歌曲")
-                                    album.year?.let { append(" · $it") }
+                                    append("${state.albums.size} 张专辑")
+                                    when {
+                                        isManualOverride -> append(" · 头像：手动替换")
+                                        !artist.coverArtUrl.isNullOrBlank() -> append(" · 头像：曲库原图")
+                                        !enrichment?.sourceName.isNullOrBlank() -> append(" · 来源：${enrichment?.sourceName}")
+                                    }
                                 },
                                 color = SaltTheme.colors.subText,
-                                style = SaltTheme.textStyles.sub
+                                fontSize = 11.sp
+                            )
+                        }
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalAlignment = Alignment.End
+                        ) {
+                            Text(
+                                text = "更换头像",
+                                color = SaltTheme.colors.text,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(corners.smallShape)
+                                    .background(SaltTheme.colors.background)
+                                    .clickable { showAvatarPicker = true }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                            Text(
+                                text = if (state.isLoadingEnrichment) "匹配中..." else "补全简介",
+                                color = SaltTheme.colors.highlight,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(corners.smallShape)
+                                    .background(SaltTheme.colors.highlight.copy(alpha = 0.14f))
+                                    .clickable(enabled = !state.isLoadingEnrichment, onClick = onRefreshArtistInfo)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
                     }
-                    if (index < state.albums.lastIndex) {
-                        ItemDivider(startIndent = 78.dp)
+                    enrichment?.bio?.takeIf { it.isNotBlank() }?.let { bio ->
+                        Text(
+                            text = bio,
+                            color = SaltTheme.colors.subText,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(0.34f)) {
+                Text("专辑 · ${state.albums.size}", fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(vertical = 12.dp))
+                LazyColumn(contentPadding = PaddingValues(bottom = 110.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    item {
+                        Text("全部歌曲", fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                            color = if (selected == null) SaltTheme.colors.highlight else SaltTheme.colors.text,
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                .background(SaltTheme.colors.subBackground).clickable { onSelectAlbum(null) }.padding(10.dp))
+                    }
+                    items(state.albums, key = { it.id }) { album ->
+                        val active = album.id == selected?.id
+                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                            .background(if (active) SaltTheme.colors.highlight.copy(alpha = 0.14f) else SaltTheme.colors.subBackground)
+                            .clickable { onSelectAlbum(album) }.padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            CoverArt(url = album.coverArtUrl, contentDescription = album.title,
+                                cornerRadius = 6.dp, isAlbumPlaceholder = true,
+                                modifier = Modifier.width(84.dp).aspectRatio(1f))
+                            Text(album.title, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                color = if (active) SaltTheme.colors.highlight else SaltTheme.colors.text)
+                            Text("${album.songCount} 首", fontSize = 11.sp, color = SaltTheme.colors.subText)
+                        }
+                    }
+                }
+            }
+            Column(Modifier.weight(0.66f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("歌曲 · ${songs.size}", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    TextButton({ onPlay(songs, 0) }, enabled = songs.isNotEmpty()) {
+                        Text("全部播放", fontSize = 13.sp, color = SaltTheme.colors.highlight)
+                    }
+                }
+                if (selected != null) {
+                    Text("查看专辑  ${selected.title}  ›", color = SaltTheme.colors.highlight, fontSize = 13.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().clickable { onOpenAlbum(selected) }.padding(vertical = 8.dp))
+                }
+                if (state.loadingSongs) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (!state.loadingSongs && songs.isEmpty()) {
+                    Text(if (state.error != null) "加载失败，请重新选择专辑" else "暂无歌曲，可从左侧选择专辑",
+                        color = SaltTheme.colors.subText, modifier = Modifier.padding(vertical = 12.dp))
+                }
+                androidx.compose.runtime.key(artist.id, selected?.id) {
+                    LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) {
+                        itemsIndexed(songs, key = { _, song -> song.id }) { index, song ->
+                            TrackRow(track = song, isCurrent = currentId == song.id, isPlaying = isPlaying,
+                                trackNumberPrefix = index + 1, showSourceBadge = false, compact = true,
+                                onClick = { onPlay(songs, index) }, onToggleStar = { onStar(song) },
+                                onPlayNext = { onNext(song) }, onAddToQueue = { onQueue(song) })
+                        }
                     }
                 }
             }
@@ -882,4 +905,20 @@ fun PlaylistDetailScreen(
             }
         )
     }
+}
+
+internal fun artistSongs(artist: Artist, album: Album?, library: List<Track>, fetched: List<Track>): List<Track> {
+    val sourceSongs = library.filter { it.sourceId == artist.sourceId }
+    if (album == null) return sourceSongs.filter { song ->
+        if (!song.artistId.isNullOrBlank() && artist.remoteId != artist.name) song.artistId == artist.remoteId
+        else song.artist.trim().equals(artist.name.trim(), ignoreCase = true)
+    }
+    if (fetched.isNotEmpty()) {
+        val current = sourceSongs.associateBy { it.id }
+        return fetched.distinctBy { it.id }.map { song -> current[song.id] ?: song }
+    }
+    return sourceSongs.filter { song ->
+        if (!song.albumId.isNullOrBlank()) song.albumId == album.remoteId
+        else song.album.equals(album.title, true) && song.artist.equals(artist.name, true)
+    }.sortedWith(compareBy({ it.discNumber ?: 1 }, { it.trackNumber ?: Int.MAX_VALUE }))
 }

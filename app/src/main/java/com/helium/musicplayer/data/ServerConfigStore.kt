@@ -359,9 +359,9 @@ class ServerConfigStore(private val context: Context) {
         runCatching { kotlinx.serialization.json.Json.decodeFromString<List<SmartRule>>(prefs[Keys.RULES] ?: "[]") }
             .getOrDefault(emptyList())
 
-    suspend fun updateRule(rule: SmartRule, remove: Boolean) {
+    suspend fun updateRule(rule: SmartRule, remove: Boolean, originalName: String? = null) {
         context.heliumDataStore.edit { prefs ->
-            val rest = readRules(prefs).filterNot { it.name == rule.name }
+            val rest = readRules(prefs).filterNot { it.name == rule.name || it.name == originalName }
             prefs[Keys.RULES] = kotlinx.serialization.json.Json.encodeToString(
                 kotlinx.serialization.builtins.ListSerializer(SmartRule.serializer()), if (remove) rest else rest + rule
             )

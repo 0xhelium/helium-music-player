@@ -28,6 +28,8 @@ import com.helium.musicplayer.source.local.LocalMusicSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -93,6 +95,9 @@ data class AlbumDetailUiState(
 data class ArtistDetailUiState(
     val artist: Artist? = null,
     val albums: List<Album> = emptyList(),
+    val selectedAlbum: Album? = null,
+    val albumTracks: List<Track> = emptyList(),
+    val loadingSongs: Boolean = false,
     val enrichment: com.helium.musicplayer.core.model.ArtistEnrichment? = null,
     val isLoadingEnrichment: Boolean = false,
     val isLoading: Boolean = false,
@@ -162,7 +167,17 @@ class HeliumViewModel(
     val activeDownloads: StateFlow<Map<String, Float>> = offlineDownloadManager.activeDownloads
 
     private val _libraryState = MutableStateFlow(LibraryUiState())
-    val libraryState: StateFlow<LibraryUiState> = _libraryState.asStateFlow()
+    private val covers = cacheDao.observeTrackCovers()
+        .map { rows -> rows.associate { it.trackId to it.coverUrl } }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    private fun List<Track>.withCovers(urls: Map<String, String>): List<Track> =
+        if (urls.isEmpty()) this else map { song -> urls[song.id]?.let(song::withCover) ?: song }
+
+    val libraryState = combine(_libraryState, covers) { state, urls ->
+        state.copy(tracks = state.tracks.withCovers(urls), starredTracks = state.starredTracks.withCovers(urls))
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, LibraryUiState())
 
     private val _statsWindowDays = MutableStateFlow(7)
     val recentPlayHistory: StateFlow<List<com.helium.musicplayer.data.db.PlayHistoryEntity>> =
@@ -187,7 +202,7 @@ class HeliumViewModel(
 
     val homeDashboardState: StateFlow<com.helium.musicplayer.ui.screens.HomeDashboardUiState> =
         kotlinx.coroutines.flow.combine(
-            _libraryState,
+            libraryState,
             recentPlayHistory,
             _statsWindowDays
         ) { lib, history, windowDays ->
@@ -220,7 +235,9 @@ class HeliumViewModel(
         )
 
     private val _searchState = MutableStateFlow(SearchUiState())
-    val searchState: StateFlow<SearchUiState> = _searchState.asStateFlow()
+    val searchState = combine(_searchState, covers) { state, urls ->
+        state.copy(result = state.result.copy(tracks = state.result.tracks.withCovers(urls)))
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, SearchUiState())
 
     val downloadTasks: StateFlow<Map<String, com.helium.musicplayer.data.OfflineDownloadTask>> =
         offlineDownloadManager.downloadTasks
@@ -229,13 +246,19 @@ class HeliumViewModel(
         networkMonitor.networkStatusFlow
 
     private val _albumDetail = MutableStateFlow(AlbumDetailUiState())
-    val albumDetail: StateFlow<AlbumDetailUiState> = _albumDetail.asStateFlow()
+    val albumDetail = combine(_albumDetail, covers) { state, urls ->
+        state.copy(tracks = state.tracks.withCovers(urls))
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, AlbumDetailUiState())
 
     private val _artistDetail = MutableStateFlow(ArtistDetailUiState())
-    val artistDetail: StateFlow<ArtistDetailUiState> = _artistDetail.asStateFlow()
+    val artistDetail = combine(_artistDetail, covers) { state, urls ->
+        state.copy(albumTracks = state.albumTracks.withCovers(urls))
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, ArtistDetailUiState())
 
     private val _playlistDetail = MutableStateFlow(PlaylistDetailUiState())
-    val playlistDetail: StateFlow<PlaylistDetailUiState> = _playlistDetail.asStateFlow()
+    val playlistDetail = combine(_playlistDetail, covers) { state, urls ->
+        state.copy(tracks = state.tracks.withCovers(urls))
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, PlaylistDetailUiState())
 
     private val _streamCacheSizeBytes = MutableStateFlow(0L)
     val streamCacheSizeBytes: StateFlow<Long> = _streamCacheSizeBytes.asStateFlow()
@@ -949,7 +972,26 @@ class HeliumViewModel(
         return target
     }
 
+    private var artistSongsJob: Job? = null
+
+    fun selectArtistAlbum(album: Album?) {
+        artistSongsJob?.cancel()
+        _artistDetail.update {
+            it.copy(selectedAlbum = album, albumTracks = emptyList(), loadingSongs = album != null, error = null)
+        }
+        if (album == null) return
+        artistSongsJob = viewModelScope.launch {
+            val result = libraryRepository.getAlbumTracks(album)
+            _artistDetail.update { state ->
+                if (state.selectedAlbum?.id != album.id) state
+                else state.copy(albumTracks = result.getOrDefault(emptyList()),
+                    loadingSongs = false, error = result.exceptionOrNull()?.message)
+            }
+        }
+    }
+
     fun openArtist(artist: Artist) {
+        artistSongsJob?.cancel()
         artistDetailJob?.cancel()
         artistEnrichJob?.cancel()
         _artistDetail.value = ArtistDetailUiState(
@@ -961,7 +1003,7 @@ class HeliumViewModel(
             val res = libraryRepository.getArtistAlbums(artist)
             val loaded = res.getOrDefault(emptyList()).ifEmpty {
                 _libraryState.value.albums.filter {
-                    it.artist.equals(artist.name, ignoreCase = true)
+                    it.sourceId == artist.sourceId && it.artist.equals(artist.name, ignoreCase = true)
                 }
             }
             _artistDetail.update { state ->
@@ -1893,15 +1935,16 @@ class HeliumViewModel(
         }
     }
 
-    fun updateRule(rule: com.helium.musicplayer.data.SmartRule, remove: Boolean) {
-        viewModelScope.launch { configStore.updateRule(rule, remove) }
+    fun updateRule(rule: com.helium.musicplayer.data.SmartRule, remove: Boolean, originalName: String? = null) {
+        viewModelScope.launch { configStore.updateRule(rule, remove, originalName) }
     }
+
+    suspend fun ruleHistory() = cacheDao.getPlayHistorySince(0)
 
     fun playRule(rule: com.helium.musicplayer.data.SmartRule) {
         viewModelScope.launch {
             val matches = kotlinx.coroutines.withContext(Dispatchers.Default) {
-                val history = if (rule.unheard || rule.dormantDays > 0) cacheDao.getPlayHistorySince(0) else emptyList()
-                rule.select(_libraryState.value.tracks, history).shuffled()
+                rule.select(libraryState.value.tracks, if (rule.needsHistory) ruleHistory() else emptyList())
             }
             if (matches.isEmpty()) showBanner("当前曲库没有符合条件的歌曲") else playTracks(matches)
         }
@@ -2052,25 +2095,6 @@ class HeliumViewModel(
 
     fun applyManualCover(trackId: String, coverUrl: String, sourceName: String) {
         playbackController.applyManualCover(trackId, coverUrl, sourceName)
-        _libraryState.update { state ->
-            state.copy(
-                tracks = state.tracks.map { if (it.id == trackId) it.copy(coverArtUrl = coverUrl) else it },
-                starredTracks = state.starredTracks.map { if (it.id == trackId) it.copy(coverArtUrl = coverUrl) else it }
-            )
-        }
-        _albumDetail.update { state ->
-            state.copy(tracks = state.tracks.map { if (it.id == trackId) it.copy(coverArtUrl = coverUrl) else it })
-        }
-        _playlistDetail.update { state ->
-            state.copy(tracks = state.tracks.map { if (it.id == trackId) it.copy(coverArtUrl = coverUrl) else it })
-        }
-        _searchState.update { state ->
-            state.copy(
-                result = state.result.copy(
-                    tracks = state.result.tracks.map { if (it.id == trackId) it.copy(coverArtUrl = coverUrl) else it }
-                )
-            )
-        }
         showBanner("已替换封面（$sourceName）")
     }
 

@@ -5,6 +5,10 @@ import com.helium.musicplayer.core.model.Track
 import com.helium.musicplayer.data.db.PlayHistoryEntity
 import kotlinx.serialization.Serializable
 
+enum class SmartOrder(val label: String) {
+    RANDOM("随机"), NEWEST("最近入库"), YEAR("发行年降序"), PLAYS("播放最多"), TITLE("歌名")
+}
+
 @Serializable
 data class SmartRule(
     val name: String,
@@ -12,17 +16,62 @@ data class SmartRule(
     val genre: String = "",
     val favorites: Boolean = false,
     val unheard: Boolean = false,
-    val dormantDays: Int = 0
+    val dormantDays: Int = 0,
+    val title: String = "",
+    val album: String = "",
+    val exclude: String = "",
+    val yearFrom: Int = 0,
+    val yearTo: Int = 0,
+    val minPlays: Int = 0,
+    val offlineOnly: Boolean = false,
+    val lossless: Boolean = false,
+    val order: SmartOrder = SmartOrder.RANDOM,
+    val limit: Int = 0
 ) {
+    val needsHistory get() = unheard || dormantDays > 0 || minPlays > 0 || order == SmartOrder.PLAYS
+
+    val rangeValid get() = yearFrom == 0 || yearTo == 0 || yearFrom <= yearTo
+
+    private fun String.terms() = split(',', '，').map { it.trim() }.filter { it.isNotEmpty() }
+
+    private fun String.matchesAny(terms: List<String>) =
+        terms.isEmpty() || terms.any { contains(it, ignoreCase = true) }
+
     fun select(tracks: List<Track>, history: List<PlayHistoryEntity>, now: Long = System.currentTimeMillis()): List<Track> {
-        val last = history.groupBy { it.trackId }.mapValues { (_, plays) -> plays.maxOf { it.playedAtMs } }
-        return tracks.filter { song ->
-            val played = maxOf(last[song.id] ?: 0, song.lastPlayedMs ?: 0)
-            (!favorites || song.isStarred) && song.artist.contains(artist, true) &&
-                song.genre.orEmpty().contains(genre, true) &&
-                (!unheard || (played == 0L && song.playCount == 0)) &&
-                (dormantDays == 0 || played in 1L..(now - dormantDays * 86_400_000L))
+        val last = hashMapOf<String, Long>()
+        val counts = hashMapOf<String, Int>()
+        for (event in history) {
+            last[event.trackId] = maxOf(last[event.trackId] ?: 0, event.playedAtMs)
+            counts[event.trackId] = (counts[event.trackId] ?: 0) + 1
         }
+        fun plays(t: Track) = maxOf(t.playCount, counts[t.id] ?: 0)
+        val formats = setOf("flac", "alac", "wav", "ape", "dsf", "dff", "aiff")
+        val artists = artist.terms()
+        val genres = genre.terms()
+        val titles = title.terms()
+        val albums = album.terms()
+        val excluded = exclude.terms()
+        val matches = tracks.filter { song ->
+            val played = maxOf(last[song.id] ?: 0, song.lastPlayedMs ?: 0)
+            (!favorites || song.isStarred) &&
+                (!offlineOnly || song.isDownloadedOffline || song.sourceType == SourceType.LOCAL) &&
+                (!lossless || song.suffix?.lowercase() in formats) &&
+                (yearFrom == 0 || (song.year ?: 0) >= yearFrom) &&
+                (yearTo == 0 || (song.year ?: Int.MAX_VALUE) <= yearTo) &&
+                plays(song) >= minPlays &&
+                (!unheard || (played == 0L && plays(song) == 0)) &&
+                (dormantDays == 0 || played in 1L..(now - dormantDays * 86_400_000L)) &&
+                song.artist.matchesAny(artists) && song.genre.orEmpty().matchesAny(genres) &&
+                song.title.matchesAny(titles) && song.album.matchesAny(albums) &&
+                (excluded.isEmpty() || !"${song.title} ${song.artist} ${song.album}".matchesAny(excluded))
+        }
+        return when (order) {
+            SmartOrder.RANDOM -> matches.shuffled()
+            SmartOrder.NEWEST -> matches.sortedByDescending { it.createdMs }
+            SmartOrder.YEAR -> matches.sortedByDescending { it.year }
+            SmartOrder.PLAYS -> matches.sortedByDescending(::plays)
+            SmartOrder.TITLE -> matches.sortedBy { it.title.lowercase() }
+        }.let { if (limit > 0) it.take(limit) else it }
     }
 }
 

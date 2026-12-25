@@ -172,6 +172,11 @@ data class Track(
     val lastPlayedMs: Long? = null,
     val createdMs: Long? = null
 ) {
+    fun withCover(url: String): Track {
+        val key = "enriched:$id:${url.hashCode()}"
+        return if (coverArtUrl == url && coverArtKey == key) this else copy(coverArtUrl = url, coverArtKey = key)
+    }
+
     val isDownloadedOffline: Boolean
         get() = !offlineFilePath.isNullOrBlank()
 

@@ -160,6 +160,8 @@ data class TrackMoodTagEntity(
     val updatedAtMs: Long
 )
 
+data class TrackCover(val trackId: String, val coverUrl: String)
+
 @Entity(tableName = "track_metadata_enrichment")
 data class TrackMetadataEnrichmentEntity(
     @PrimaryKey val trackId: String,
@@ -335,6 +337,9 @@ interface LibraryCacheDao {
     suspend fun clearAllMoodTags()
 
     // Public API metadata enrichment cache (covers, lyrics, artist avatars & bios)
+    @Query("SELECT trackId, coverUrl FROM track_metadata_enrichment WHERE coverUrl IS NOT NULL AND coverUrl != ''")
+    fun observeTrackCovers(): Flow<List<TrackCover>>
+
     @Query("SELECT * FROM track_metadata_enrichment WHERE trackId = :trackId")
     suspend fun getTrackMetadata(trackId: String): TrackMetadataEnrichmentEntity?
 

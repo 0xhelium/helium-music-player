@@ -44,6 +44,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material3.AlertDialog
@@ -158,6 +159,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
     val homeListState = androidx.compose.foundation.lazy.rememberLazyListState()
     val mainPagerState = rememberPagerState(initialPage = 0, pageCount = { MainTab.entries.size })
     var subRouteStack by remember { mutableStateOf<List<SubRoute>>(emptyList()) }
+    var locateRequest by remember { mutableStateOf(0) }
     var showTools by remember { mutableStateOf(false) }
     var openingDrag by remember { mutableFloatStateOf(0f) }
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
@@ -577,6 +579,17 @@ fun HeliumApp(viewModel: HeliumViewModel) {
 
                                 is SubRoute.ArtistDetail -> ArtistDetailScreen(
                                     state = artistDetail,
+                                    libraryTracks = libraryState.tracks,
+                                    currentId = playbackState.currentTrack?.id,
+                                    isPlaying = playbackState.isPlaying,
+                                    onSelectAlbum = viewModel::selectArtistAlbum,
+                                    onPlay = { songs, index ->
+                                        artistDetail.artist?.let { viewModel.recordArtistPlayed(it, songs.size) }
+                                        viewModel.playTracks(songs, index)
+                                    },
+                                    onQueue = viewModel::addToQueue,
+                                    onNext = viewModel::playNext,
+                                    onStar = viewModel::toggleStarred,
                                     onBack = { popRoute() },
                                     onOpenAlbum = { album ->
                                         artistDetail.artist?.let { viewModel.recordArtistPlayed(it) }
@@ -694,6 +707,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     )
 
                                     MainTab.LIBRARY -> LibraryScreen(
+                                        locateRequest = locateRequest,
                                         preferences = preferences,
                                         libraryState = libraryState,
                                         artistAvatarMap = artistAvatarMap,
@@ -771,6 +785,21 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                             .fillMaxWidth()
                             .padding(bottom = 2.dp)
                     ) {
+                        // Stack above the actual bar and recovery strip, including when mini lyrics are visible.
+                        if (subRouteStack.isEmpty() && mainPagerState.currentPage == MainTab.LIBRARY.ordinal &&
+                            playbackState.currentTrack != null &&
+                            (libraryState.selectedTab == LibraryTab.TRACKS || libraryState.selectedTab == LibraryTab.STARRED)
+                        ) {
+                            androidx.compose.material3.SmallFloatingActionButton(
+                                onClick = { locateRequest++ },
+                                modifier = Modifier.align(Alignment.End).padding(end = 16.dp, bottom = 8.dp),
+                                shape = androidx.compose.foundation.shape.CircleShape,
+                                containerColor = SaltTheme.colors.highlight,
+                                contentColor = SaltTheme.colors.onHighlight
+                            ) {
+                                Icon(Icons.Rounded.MyLocation, contentDescription = "定位到正在播放")
+                            }
+                        }
                         androidx.compose.animation.AnimatedVisibility(
                             visible = !playbackState.errorMessage.isNullOrBlank() && !showNowPlaying,
                             enter = slideInVertically(MotionTokens.pageOffsetSpring) { it / 2 } + fadeIn(tween(150)),
@@ -1042,7 +1071,10 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                 }
             }
 
-            if (showTools) com.helium.musicplayer.ui.components.ListeningTools(viewModel, preferences.smartRules) {
+            if (showTools) com.helium.musicplayer.ui.components.ListeningTools(viewModel, preferences.smartRules, onPrompt = {
+                showTools = false
+                showAiPlaylistSheet = true
+            }) {
                 showTools = false
             }
 

@@ -1,6 +1,11 @@
 package com.helium.musicplayer.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -83,9 +88,9 @@ fun AiPlaylistSheet(
     onSaveToServer: (sourceId: String, title: String) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var sceneInput by remember { mutableStateOf("") }
+    var sceneInput by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(state.playlist?.scenePrompt.orEmpty()) }
     var refineInput by remember { mutableStateOf("") }
-    var selectedPreset by remember { mutableStateOf("常听专属") }
+    var selectedPreset by remember { mutableStateOf(QuickScenePresets.firstOrNull { it.second == sceneInput }?.first.orEmpty()) }
     var targetCount by remember { mutableIntStateOf(25) }
     var selectedSourceId by remember(writableSources) {
         mutableStateOf(writableSources.firstOrNull()?.first.orEmpty())
@@ -103,6 +108,8 @@ fun AiPlaylistSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -190,25 +197,24 @@ fun AiPlaylistSheet(
                 }
             }
 
-            // Optional custom prompt input
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(chipShape)
-                    .background(SaltTheme.colors.background)
-                    .border(Dp.Hairline, SaltTheme.colors.stroke, chipShape)
-            ) {
-                ItemEdit(
-                    text = sceneInput,
-                    onChange = {
-                        sceneInput = it
-                        if (QuickScenePresets.none { p -> p.second == it }) {
-                            selectedPreset = ""
-                        }
-                    },
-                    hint = "留空则按常听口味生成，或输入心情/场景（如：下班散步听的舒缓老歌）"
+            OutlinedTextField(
+                value = sceneInput,
+                onValueChange = { input ->
+                    sceneInput = input
+                    selectedPreset = QuickScenePresets.firstOrNull { it.second == input }?.first.orEmpty()
+                },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 3, maxLines = 6,
+                label = { Text("自定义提示词", color = SaltTheme.colors.highlight) },
+                placeholder = { Text("例如，选 20 首适合夜跑的歌，节奏逐步加快，排除现场版和重复歌手",
+                    color = SaltTheme.colors.subText) },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = SaltTheme.colors.text, unfocusedTextColor = SaltTheme.colors.text,
+                    focusedBorderColor = SaltTheme.colors.highlight, unfocusedBorderColor = SaltTheme.colors.stroke,
+                    cursorColor = SaltTheme.colors.highlight
                 )
-            }
+            )
+            Text("生成时会将提示词和候选歌曲信息发给配置的 AI 服务。", fontSize = 11.sp, color = SaltTheme.colors.subText)
 
             // Target song count + Generate button
             Row(

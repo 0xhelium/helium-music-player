@@ -1785,6 +1785,7 @@ class PlaybackController(
     }
 
     fun applyManualCover(trackId: String, coverUrl: String, sourceName: String = "手动替换") {
+        if (_state.value.currentTrack?.id == trackId) coverEnrichJob?.cancel()
         scope.launch {
             metadataEnrichmentService?.saveManualCover(trackId, coverUrl, sourceName)
             applyEnrichedCoverToQueue(trackId, coverUrl)
@@ -1834,7 +1835,7 @@ class PlaybackController(
         coverEnrichJob = scope.launch {
             // 1. Always check if the user previously saved a manual/enriched cover override in Room
             val cachedOverride = enricher.getCachedTrackEnrichment(track.id)?.coverUrl?.takeIf { it.isNotBlank() }
-            if (cachedOverride != null && cachedOverride != track.coverArtUrl) {
+            if (cachedOverride != null && track.withCover(cachedOverride) !== track) {
                 applyEnrichedCoverToQueue(track.id, cachedOverride)
                 return@launch
             }
@@ -1849,13 +1850,12 @@ class PlaybackController(
     }
 
     private fun applyEnrichedCoverToQueue(trackId: String, coverUrl: String) {
-        val cacheBustKey = "enriched:$trackId:${coverUrl.hashCode()}"
         activeQueue = activeQueue.map {
-            if (it.id == trackId) it.copy(coverArtUrl = coverUrl, coverArtKey = cacheBustKey) else it
+            if (it.id == trackId) it.withCover(coverUrl) else it
         }
         _state.update { state ->
             val updatedCurrent = if (state.currentTrack?.id == trackId) {
-                state.currentTrack.copy(coverArtUrl = coverUrl, coverArtKey = cacheBustKey)
+                state.currentTrack.withCover(coverUrl)
             } else state.currentTrack
             state.copy(currentTrack = updatedCurrent, queue = activeQueue)
         }

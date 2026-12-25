@@ -32,7 +32,6 @@ import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -103,6 +102,7 @@ private enum class TrackFilterOption(val label: String) {
 @OptIn(UnstableSaltUiApi::class)
 @Composable
 fun LibraryScreen(
+    locateRequest: Int,
     preferences: AppPreferences,
     libraryState: LibraryUiState,
     artistAvatarMap: Map<String, String> = emptyMap(),
@@ -142,7 +142,6 @@ fun LibraryScreen(
     onAddServer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var locateRequest by remember { mutableStateOf(0) }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -171,11 +170,6 @@ fun LibraryScreen(
                     color = SaltTheme.colors.subText,
                     style = SaltTheme.textStyles.sub
                 )
-            }
-            if (currentTrackId != null && libraryState.selectedTab in listOf(LibraryTab.TRACKS, LibraryTab.STARRED)) {
-                IconButton(onClick = { locateRequest++ }) {
-                    Icon(Icons.Rounded.MyLocation, "定位到正在播放", tint = SaltTheme.colors.highlight)
-                }
             }
             IconButton(onClick = onOpenSearch) {
                 Icon(
