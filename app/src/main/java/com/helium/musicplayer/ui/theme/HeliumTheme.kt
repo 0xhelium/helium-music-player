@@ -3,10 +3,15 @@ package com.helium.musicplayer.ui.theme
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.helium.musicplayer.core.model.AppColorTheme
+import com.helium.musicplayer.core.model.CornerStyle
 import com.helium.musicplayer.core.model.ThemeMode
 import com.moriafly.salt.ui.SaltConfigs
 import com.moriafly.salt.ui.SaltDynamicColors
@@ -15,10 +20,27 @@ import com.moriafly.salt.ui.SaltTheme
 import com.moriafly.salt.ui.darkSaltColors
 import com.moriafly.salt.ui.lightSaltColors
 
+@Immutable
+data class HeliumCornerTokens(
+    val style: CornerStyle = CornerStyle.SUBTLE,
+    val small: Dp = 4.dp,
+    val medium: Dp = 8.dp,
+    val large: Dp = 12.dp,
+    val pill: Dp = 8.dp
+) {
+    val smallShape get() = RoundedCornerShape(small)
+    val cardShape get() = RoundedCornerShape(medium)
+    val sheetShape get() = RoundedCornerShape(topStart = large, topEnd = large)
+    val pillShape get() = RoundedCornerShape(pill)
+}
+
+val LocalHeliumCorners = staticCompositionLocalOf { HeliumCornerTokens() }
+
 @Composable
 fun HeliumTheme(
     themeMode: ThemeMode,
     colorTheme: AppColorTheme,
+    cornerStyle: CornerStyle = CornerStyle.SUBTLE,
     content: @Composable () -> Unit
 ) {
     val isDark = when (themeMode) {
@@ -32,12 +54,21 @@ fun HeliumTheme(
         SaltConfigs.default(isDarkTheme = isDark)
     }
 
-    // Crisp, architectural subtle corners across all Salt UI cards and buttons.
-    val saltShapes = remember {
+    val cornerTokens = remember(cornerStyle) {
+        HeliumCornerTokens(
+            style = cornerStyle,
+            small = cornerStyle.smallDp.dp,
+            medium = cornerStyle.mediumDp.dp,
+            large = cornerStyle.largeDp.dp,
+            pill = cornerStyle.pillDp.dp
+        )
+    }
+
+    val saltShapes = remember(cornerStyle) {
         SaltShapes(
-            small = RoundedCornerShape(4.dp),
-            medium = RoundedCornerShape(8.dp),
-            large = RoundedCornerShape(10.dp)
+            small = RoundedCornerShape(cornerStyle.smallDp.dp),
+            medium = RoundedCornerShape(cornerStyle.mediumDp.dp),
+            large = RoundedCornerShape(cornerStyle.largeDp.dp)
         )
     }
 
@@ -79,10 +110,12 @@ fun HeliumTheme(
         )
     }
 
-    SaltTheme(
-        configs = saltConfigs,
-        dynamicColors = dynamicColors,
-        shapes = saltShapes,
-        content = content
-    )
+    CompositionLocalProvider(LocalHeliumCorners provides cornerTokens) {
+        SaltTheme(
+            configs = saltConfigs,
+            dynamicColors = dynamicColors,
+            shapes = saltShapes,
+            content = content
+        )
+    }
 }

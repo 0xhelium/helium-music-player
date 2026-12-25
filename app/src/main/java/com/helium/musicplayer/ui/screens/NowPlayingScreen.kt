@@ -7,6 +7,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -150,6 +151,9 @@ fun NowPlayingScreen(
     onSelectCoverStyle: (PlayerCoverStyle) -> Unit = {},
     onSelectPlaybackSpeed: (Float) -> Unit = {},
     onRematchMetadata: () -> Unit = {},
+    onRetryPlayback: () -> Unit = {},
+    onStartTrackMix: (Track) -> Unit = {},
+    onStartArtistMix: (String) -> Unit = {},
     onOpenArtistByTrack: (Track) -> Unit = {},
     onOpenAlbumByTrack: (Track) -> Unit = {},
     onSearchCoverCandidates: suspend (title: String, artist: String) -> List<com.helium.musicplayer.data.metadata.CoverCandidate> = { _, _ -> emptyList() },
@@ -783,10 +787,18 @@ fun NowPlayingScreen(
                                     targetState = track to coverStyle,
                                     transitionSpec = {
                                         val dir = if (playbackState.lastSkipDirection >= 0) 1 else -1
-                                        (slideInHorizontally(tween(260)) { dir * (it / 4) } + fadeIn(tween(220)))
-                                            .togetherWith(
-                                                slideOutHorizontally(tween(200)) { -dir * (it / 4) } + fadeOut(tween(160))
-                                            )
+                                        if (reducedMotion) {
+                                            fadeIn(tween(120)) togetherWith fadeOut(tween(100))
+                                        } else {
+                                            (slideInHorizontally(MotionTokens.standardSpring()) { dir * (it / 3) } +
+                                                androidx.compose.animation.scaleIn(MotionTokens.standardSpring(), initialScale = 0.92f) +
+                                                fadeIn(tween(200)))
+                                                .togetherWith(
+                                                    slideOutHorizontally(MotionTokens.standardSpring()) { -dir * (it / 3) } +
+                                                        androidx.compose.animation.scaleOut(tween(180), targetScale = 0.92f) +
+                                                        fadeOut(tween(150))
+                                                )
+                                        }
                                     },
                                     label = "coverArtTransition"
                                 ) { (animTrack, activeStyle) ->
@@ -964,31 +976,60 @@ fun NowPlayingScreen(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            // Progress Slider
-            val duration = playbackState.durationMs.coerceAtLeast(1L)
-            val liveFraction = (playbackState.positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-            val sliderValue = if (isDraggingSlider) sliderDragFraction else liveFraction
-            val displayedPositionMs = if (isDraggingSlider) {
-                (sliderDragFraction * duration).toLong()
-            } else {
-                playbackState.positionMs
+            // Actionable inline error / auto-recovery strip (never silently fail!)
+            AnimatedVisibility(visible = !playbackState.errorMessage.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (playbackState.isRecovering) SaltTheme.colors.highlight.copy(alpha = 0.16f)
+                            else Color(0xFFE53935).copy(alpha = 0.16f)
+                        )
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = playbackState.errorMessage.orEmpty(),
+                        color = if (isImmersivePortrait) Color.White else fgPrimary,
+                        fontSize = 12.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (!playbackState.isRecovering) {
+                        Text(
+                            text = "重试",
+                            color = if (isImmersivePortrait) Color.White else SaltTheme.colors.highlight,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    if (isImmersivePortrait) Color.White.copy(alpha = 0.22f)
+                                    else SaltTheme.colors.highlight.copy(alpha = 0.16f)
+                                )
+                                .clickable { onRetryPlayback() }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
             }
 
-            Slider(
-                value = sliderValue,
-                onValueChange = {
-                    isDraggingSlider = true
-                    sliderDragFraction = it
-                },
-                onValueChangeFinished = {
-                    isDraggingSlider = false
-                    onSeekTo((sliderDragFraction * duration).toLong())
-                },
-                colors = SliderDefaults.colors(
-                    thumbColor = if (isImmersivePortrait) Color.White else SaltTheme.colors.highlight,
-                    activeTrackColor = if (isImmersivePortrait) Color.White else SaltTheme.colors.highlight,
-                    inactiveTrackColor = if (isImmersivePortrait) Color.White.copy(alpha = 0.24f) else SaltTheme.colors.stroke
-                ),
+            // Interactive Waveform Seek Bar with floating lyric preview & slide-up cancel
+            com.helium.musicplayer.ui.components.WaveformSeekBar(
+                trackId = track.id,
+                positionMs = smoothPositionMs,
+                durationMs = playbackState.durationMs,
+                syncedLines = syncedLines,
+                lyricOffsetMs = playbackState.lyricOffsetMs,
+                activeColor = if (isImmersivePortrait) Color.White else SaltTheme.colors.highlight,
+                inactiveColor = if (isImmersivePortrait) Color.White.copy(alpha = 0.24f) else SaltTheme.colors.stroke,
+                bubbleBgColor = if (isImmersivePortrait) Color.Black.copy(alpha = 0.82f) else SaltTheme.colors.highlight,
+                bubbleFgColor = if (isImmersivePortrait) Color.White else SaltTheme.colors.onHighlight,
+                onSeekTo = onSeekTo,
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -997,7 +1038,7 @@ fun NowPlayingScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = formatDuration(displayedPositionMs),
+                    text = formatDuration(smoothPositionMs),
                     color = fgSecondary,
                     fontSize = 12.sp
                 )
@@ -1010,7 +1051,12 @@ fun NowPlayingScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Transport controls with micro-spring Play/Pause & haptics
+            // Transport controls with morphing squircle-to-circle Play/Pause & micro-spring
+            val playCornerDp by animateDpAsState(
+                targetValue = if (playbackState.isPlaying) 20.dp else 33.dp,
+                animationSpec = if (reducedMotion) tween(0) else MotionTokens.expressiveSpring(),
+                label = "playButtonMorphCorner"
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
@@ -1044,7 +1090,7 @@ fun NowPlayingScreen(
                             scaleX = playBtnScale.value
                             scaleY = playBtnScale.value
                         }
-                        .clip(CircleShape)
+                        .clip(RoundedCornerShape(playCornerDp))
                         .background(if (isImmersivePortrait) Color.White else SaltTheme.colors.highlight)
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1350,6 +1396,29 @@ fun NowPlayingScreen(
                                 modifier = Modifier.weight(1f)
                             )
                         }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterPill(
+                            label = "以这首开混音",
+                            selected = false,
+                            onClick = {
+                                showMoreSheet = false
+                                onStartTrackMix(track)
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterPill(
+                            label = "开歌手混音",
+                            selected = false,
+                            onClick = {
+                                showMoreSheet = false
+                                onStartArtistMix(track.artist)
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),

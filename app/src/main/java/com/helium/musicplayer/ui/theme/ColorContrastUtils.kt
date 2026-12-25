@@ -1,23 +1,92 @@
 package com.helium.musicplayer.ui.theme
 
 import android.provider.Settings
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.SpringSpec
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 
 /**
- * Unified motion duration tokens (fast feedback, page transitions, emphasis transitions)
+ * Unified physics-based motion tokens (expressive springs, tactile press bounce, page transitions)
  * plus system reduced-motion detection (`ANIMATOR_DURATION_SCALE == 0`).
  */
 object MotionTokens {
     const val FAST_MS = 140
-    const val PAGE_MS = 260
+    const val PAGE_MS = 280
     const val EMPHASIS_MS = 380
+
+    fun <T> expressiveSpring(): SpringSpec<T> = spring(
+        dampingRatio = 0.78f,
+        stiffness = 380f
+    )
+
+    fun <T> standardSpring(): SpringSpec<T> = spring(
+        dampingRatio = 0.88f,
+        stiffness = 460f
+    )
+
+    fun <T> tactileSpring(): SpringSpec<T> = spring(
+        dampingRatio = 0.64f,
+        stiffness = 700f
+    )
+
+    val pageOffsetSpring: SpringSpec<IntOffset> = spring(
+        dampingRatio = 0.90f,
+        stiffness = 420f
+    )
+
+    val contentSizeSpring: SpringSpec<IntSize> = spring(
+        dampingRatio = 0.86f,
+        stiffness = 440f
+    )
+}
+
+/**
+ * Reusable tactile press-scale modifier giving cards, chips, and action buttons
+ * physical spring bounce on press/release while automatically honoring reduced motion.
+ */
+fun Modifier.bouncyClickable(
+    enabled: Boolean = true,
+    pressedScale: Float = 0.965f,
+    onClick: () -> Unit
+): Modifier = composed {
+    val reducedMotion = rememberReducedMotionEnabled()
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (!reducedMotion && enabled && isPressed) pressedScale else 1f,
+        animationSpec = if (reducedMotion) tween(0) else MotionTokens.tactileSpring(),
+        label = "bouncyPressScale"
+    )
+    this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .clickable(
+            enabled = enabled,
+            interactionSource = interactionSource,
+            indication = androidx.compose.foundation.LocalIndication.current,
+            onClick = onClick
+        )
 }
 
 @Composable

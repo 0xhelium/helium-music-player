@@ -106,6 +106,8 @@ fun LibraryScreen(
     preferences: AppPreferences,
     libraryState: LibraryUiState,
     artistAvatarMap: Map<String, String> = emptyMap(),
+    cachedTrackIds: Set<String> = emptySet(),
+    isOfflineOrDisconnected: Boolean = false,
     currentTrackId: String?,
     isPlaying: Boolean = false,
     activeDownloads: Map<String, Float>,
@@ -128,6 +130,8 @@ fun LibraryScreen(
     onDownloadBatch: (List<Track>, String) -> Unit = { _, _ -> },
     onAddToPlaylist: (Track) -> Unit,
     onDownloadOffline: (Track) -> Unit,
+    onStartTrackMix: (Track) -> Unit = {},
+    onStartArtistMix: (String) -> Unit = {},
     onDeleteOffline: (String) -> Unit,
     onShowSpecs: (Track) -> Unit,
     onToggleStar: (Track) -> Unit,
@@ -299,6 +303,9 @@ fun LibraryScreen(
                             currentTrackId = currentTrackId,
                             isPlaying = isPlaying,
                         activeDownloads = activeDownloads,
+                        cachedTrackIds = cachedTrackIds,
+                        showCacheBadges = preferences.showCacheBadgesOnline || isOfflineOrDisconnected,
+                        isOfflineOrDisconnected = isOfflineOrDisconnected,
                         hasMore = libraryState.hasMoreTracks,
                         isLoadingMore = libraryState.isLoadingMoreTracks,
                         showAddServerAction = showAddServerAction,
@@ -313,6 +320,8 @@ fun LibraryScreen(
                         onAddToPlaylist = onAddToPlaylist,
                         onDownloadOffline = onDownloadOffline,
                         onDeleteOffline = onDeleteOffline,
+                        onStartTrackMix = onStartTrackMix,
+                        onStartArtistMix = onStartArtistMix,
                         onShowSpecs = onShowSpecs,
                         onToggleStar = onToggleStar,
                         onAddServer = onAddServer
@@ -354,6 +363,9 @@ fun LibraryScreen(
                         currentTrackId = currentTrackId,
                         isPlaying = isPlaying,
                         activeDownloads = activeDownloads,
+                        cachedTrackIds = cachedTrackIds,
+                        showCacheBadges = preferences.showCacheBadgesOnline || isOfflineOrDisconnected,
+                        isOfflineOrDisconnected = isOfflineOrDisconnected,
                         hasMore = false,
                         isLoadingMore = false,
                         showAddServerAction = false,
@@ -368,6 +380,8 @@ fun LibraryScreen(
                         onAddToPlaylist = onAddToPlaylist,
                         onDownloadOffline = onDownloadOffline,
                         onDeleteOffline = onDeleteOffline,
+                        onStartTrackMix = onStartTrackMix,
+                        onStartArtistMix = onStartArtistMix,
                         onShowSpecs = onShowSpecs,
                         onToggleStar = onToggleStar,
                         onAddServer = onAddServer,
@@ -388,6 +402,9 @@ private fun TracksListContent(
     currentTrackId: String?,
     isPlaying: Boolean = false,
     activeDownloads: Map<String, Float>,
+    cachedTrackIds: Set<String> = emptySet(),
+    showCacheBadges: Boolean = true,
+    isOfflineOrDisconnected: Boolean = false,
     hasMore: Boolean,
     isLoadingMore: Boolean,
     showAddServerAction: Boolean,
@@ -402,6 +419,8 @@ private fun TracksListContent(
     onAddToPlaylist: (Track) -> Unit,
     onDownloadOffline: (Track) -> Unit,
     onDeleteOffline: (String) -> Unit,
+    onStartTrackMix: (Track) -> Unit = {},
+    onStartArtistMix: (String) -> Unit = {},
     onShowSpecs: (Track) -> Unit,
     onToggleStar: (Track) -> Unit,
     onAddServer: () -> Unit,
@@ -674,10 +693,18 @@ private fun TracksListContent(
                             )
                         }
                         Box(modifier = Modifier.weight(1f)) {
+                            val isCached = track.id in cachedTrackIds
+                            val isDimmed = isOfflineOrDisconnected &&
+                                track.sourceType != SourceType.LOCAL &&
+                                !track.isDownloadedOffline &&
+                                !isCached
                             TrackRow(
                                 track = track,
                                 isCurrent = track.id == currentTrackId,
                                 isPlaying = isPlaying,
+                                isStreamCached = isCached,
+                                showCacheBadge = showCacheBadges,
+                                isDimmedOffline = isDimmed,
                                 downloadProgress = activeDownloads[track.id],
                                 onClick = {
                                     if (multiSelectMode) {
@@ -692,7 +719,9 @@ private fun TracksListContent(
                                 onAddToPlaylist = { onAddToPlaylist(track) },
                                 onDownloadOffline = { onDownloadOffline(track) },
                                 onDeleteOffline = { onDeleteOffline(track.id) },
-                                onShowSpecs = { onShowSpecs(track) }
+                                onShowSpecs = { onShowSpecs(track) },
+                                onStartTrackMix = { onStartTrackMix(track) },
+                                onStartArtistMix = { onStartArtistMix(track.artist) }
                             )
                         }
                     }

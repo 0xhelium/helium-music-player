@@ -162,8 +162,22 @@ class HeliumViewModel(
     val libraryState: StateFlow<LibraryUiState> = _libraryState.asStateFlow()
 
     private val _statsWindowDays = MutableStateFlow(7)
-    private val recentPlayHistory = cacheDao.observeRecentPlayHistory(2000)
-        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+    val recentPlayHistory: StateFlow<List<com.helium.musicplayer.data.db.PlayHistoryEntity>> =
+        cacheDao.observeRecentPlayHistory(2000)
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val recentPlaySources: StateFlow<List<com.helium.musicplayer.data.db.RecentPlaySourceEntity>> =
+        cacheDao.observeRecentPlaySources(60)
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    private val _serverHealthMap = MutableStateFlow<Map<String, com.helium.musicplayer.core.model.ServerHealthInfo>>(emptyMap())
+    val serverHealthMap: StateFlow<Map<String, com.helium.musicplayer.core.model.ServerHealthInfo>> =
+        _serverHealthMap.asStateFlow()
+
+    private val _cachedTrackIds = MutableStateFlow<Set<String>>(emptySet())
+    val cachedTrackIds: StateFlow<Set<String>> = _cachedTrackIds.asStateFlow()
+
+    private var latencyProbeJob: Job? = null
 
     val homeDashboardState: StateFlow<com.helium.musicplayer.ui.screens.HomeDashboardUiState> =
         kotlinx.coroutines.flow.combine(
@@ -366,7 +380,195 @@ class HeliumViewModel(
             showBanner("当前曲库暂无可采样的歌曲")
         } else {
             playbackController.playQueue(mixTracks, 0)
+            recordRecentSource(
+                sourceKey = "mix:${kind.name}",
+                kind = com.helium.musicplayer.core.model.RecentSourceKind.MIX,
+                targetId = kind.name,
+                title = kind.title,
+                subtitle = kind.subtitle,
+                coverArtUrl = mixTracks.firstOrNull()?.coverArtUrl,
+                coverArtKey = mixTracks.firstOrNull()?.let { t -> t.coverArtKey?.let { "cover:${t.sourceId}:$it" } }
+            )
             showBanner("已重新采样「${kind.title}」(${mixTracks.size} 首)")
+        }
+    }
+
+    /**
+     * Feature #8: Start an instant mix seeded from a specific track ("以这首开混音").
+     */
+    fun startMixFromTrack(seedTrack: Track) {
+        viewModelScope.launch {
+            val prefs = preferences.value
+            val similar = libraryRepository.getSimilarTracks(
+                seedTrack = seedTrack,
+                fallbackPool = _libraryState.value.tracks,
+                excludeIds = setOf(seedTrack.id),
+                count = 25,
+                offlineModeEnabled = prefs.offlineModeEnabled
+            )
+            val queue = (listOf(seedTrack) + similar).distinctBy { it.id }
+            if (queue.isEmpty()) {
+                showBanner("当前曲库暂无相似歌曲可开混音")
+                return@launch
+            }
+            playbackController.playQueue(queue, 0)
+            recordRecentSource(
+                sourceKey = "mix_track:${seedTrack.id}",
+                kind = com.helium.musicplayer.core.model.RecentSourceKind.MIX,
+                targetId = seedTrack.id,
+                title = "${seedTrack.title} 混音",
+                subtitle = "${queue.size} 首 · 基于单曲采样",
+                coverArtUrl = seedTrack.coverArtUrl,
+                coverArtKey = seedTrack.coverArtKey?.let { "cover:${seedTrack.sourceId}:$it" }
+            )
+            showBanner("已以「${seedTrack.title}」开启混音 (${queue.size} 首)")
+        }
+    }
+
+    /**
+     * Feature #8: Start an instant mix centered around an artist ("开这位歌手的混音").
+     */
+    fun startMixFromArtist(artistName: String) {
+        val cleanName = artistName.trim()
+        if (cleanName.isBlank()) return
+        val pool = _libraryState.value.tracks
+        val artistTracks = pool.filter { it.artist.equals(cleanName, ignoreCase = true) }.shuffled()
+        if (artistTracks.isEmpty()) {
+            showBanner("曲库中暂未找到「$cleanName」的曲目")
+            return
+        }
+        viewModelScope.launch {
+            val prefs = preferences.value
+            val seed = artistTracks.first()
+            val similar = libraryRepository.getSimilarTracks(
+                seedTrack = seed,
+                fallbackPool = pool,
+                excludeIds = artistTracks.map { it.id }.toSet(),
+                count = 10,
+                offlineModeEnabled = prefs.offlineModeEnabled
+            )
+            val mixed = (artistTracks.take(20) + similar.take(10)).distinctBy { it.id }
+            playbackController.playQueue(mixed, 0)
+            val avatar = artistAvatarMap.value[cleanName.lowercase()] ?: seed.coverArtUrl
+            recordRecentSource(
+                sourceKey = "mix_artist:${cleanName.lowercase()}",
+                kind = com.helium.musicplayer.core.model.RecentSourceKind.MIX,
+                targetId = cleanName,
+                title = "${cleanName}混音",
+                subtitle = "${mixed.size} 首",
+                coverArtUrl = avatar,
+                coverArtKey = seed.coverArtKey?.let { "cover:${seed.sourceId}:$it" }
+            )
+            showBanner("已开启「${cleanName}混音」(${mixed.size} 首)")
+        }
+    }
+
+    fun recordRecentSource(
+        sourceKey: String,
+        kind: com.helium.musicplayer.core.model.RecentSourceKind,
+        targetId: String,
+        title: String,
+        subtitle: String,
+        coverArtUrl: String? = null,
+        coverArtKey: String? = null
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                cacheDao.upsertRecentPlaySource(
+                    com.helium.musicplayer.data.db.RecentPlaySourceEntity(
+                        sourceKey = sourceKey,
+                        kind = kind.name,
+                        targetId = targetId,
+                        title = title,
+                        subtitle = subtitle,
+                        coverArtUrl = coverArtUrl,
+                        coverArtKey = coverArtKey,
+                        playedAtMs = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+    }
+
+    fun recordAlbumPlayed(album: Album) {
+        recordRecentSource(
+            sourceKey = "al:${album.id}",
+            kind = com.helium.musicplayer.core.model.RecentSourceKind.ALBUM,
+            targetId = album.id,
+            title = album.title,
+            subtitle = "${album.songCount.coerceAtLeast(1)} 首",
+            coverArtUrl = album.coverArtUrl,
+            coverArtKey = album.coverArtKey?.let { "cover:${album.sourceId}:$it" }
+        )
+    }
+
+    fun recordPlaylistPlayed(playlist: Playlist) {
+        recordRecentSource(
+            sourceKey = "pl:${playlist.id}",
+            kind = com.helium.musicplayer.core.model.RecentSourceKind.PLAYLIST,
+            targetId = playlist.id,
+            title = playlist.name,
+            subtitle = "${playlist.songCount} 首",
+            coverArtUrl = playlist.coverArtUrl,
+            coverArtKey = playlist.coverArtKey?.let { "cover:${playlist.sourceId}:$it" }
+        )
+    }
+
+    fun recordArtistPlayed(artist: Artist, trackCountHint: Int = 0) {
+        recordRecentSource(
+            sourceKey = "ar:${artist.id}",
+            kind = com.helium.musicplayer.core.model.RecentSourceKind.ARTIST,
+            targetId = artist.id,
+            title = artist.name,
+            subtitle = if (trackCountHint > 0) "歌手 · $trackCountHint 首" else "歌手 · ${artist.albumCount} 张专辑",
+            coverArtUrl = artistAvatarMap.value[artist.name.trim().lowercase()] ?: artist.coverArtUrl,
+            coverArtKey = artist.coverArtKey?.let { "cover:${artist.sourceId}:$it" }
+        )
+    }
+
+    fun recordRediscoveryPlayed(bucketKey: String, title: String, count: Int) {
+        recordRecentSource(
+            sourceKey = "sb:$bucketKey",
+            kind = com.helium.musicplayer.core.model.RecentSourceKind.REDISCOVERY,
+            targetId = bucketKey,
+            title = title,
+            subtitle = "$count 首"
+        )
+    }
+
+    fun recordFavoritesPlayed(count: Int, coverUrl: String? = null) {
+        recordRecentSource(
+            sourceKey = "fav:all",
+            kind = com.helium.musicplayer.core.model.RecentSourceKind.FAVORITES,
+            targetId = "all",
+            title = "我的收藏",
+            subtitle = "$count 首",
+            coverArtUrl = coverUrl
+        )
+    }
+
+    fun probeServerLatencies() {
+        val prefs = preferences.value
+        if (prefs.offlineModeEnabled) return
+        val enabled = prefs.servers.filter { it.enabled && it.type != com.helium.musicplayer.core.model.SourceType.GOOGLE_DRIVE }
+        if (enabled.isEmpty()) return
+        latencyProbeJob?.cancel()
+        latencyProbeJob = viewModelScope.launch(Dispatchers.IO) {
+            enabled.forEach { srv ->
+                launch {
+                    val startNs = System.nanoTime()
+                    val res = libraryRepository.testServerConfig(srv)
+                    val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                    val info = com.helium.musicplayer.core.model.ServerHealthInfo(
+                        serverId = srv.id,
+                        latencyMs = if (res.isSuccess) elapsedMs else null,
+                        isReachable = res.isSuccess,
+                        lastCheckedMs = System.currentTimeMillis(),
+                        errorSummary = res.exceptionOrNull()?.message
+                    )
+                    _serverHealthMap.update { it + (srv.id to info) }
+                }
+            }
         }
     }
 
@@ -558,8 +760,11 @@ class HeliumViewModel(
                     errors = snapshot.errors
                 )
             }
-
-            // 3. Quietly fetch remaining pages in background (up to 5000 tracks) so Home mixes & rediscovery cover full library
+            if (snapshot.errors.isEmpty()) {
+                configStore.setLastLibrarySyncMs(System.currentTimeMillis())
+            }
+            probeServerLatencies()
+            refreshCacheSize()
             if (snapshot.hasMoreTracks && loadedTracks.isNotEmpty()) {
                 var offset = LibraryRepository.TRACK_PAGE_SIZE
                 var offsetsBySource = snapshot.trackOffsetsBySource
@@ -1044,6 +1249,7 @@ class HeliumViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             _streamCacheSizeBytes.value = audioCacheManager.getCacheSizeBytes()
             _coverCacheSizeBytes.value = getCoverCacheBytes()
+            _cachedTrackIds.value = audioCacheManager.getCachedTrackIds()
         }
     }
 
@@ -1051,6 +1257,7 @@ class HeliumViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             audioCacheManager.clearCache()
             _streamCacheSizeBytes.value = audioCacheManager.getCacheSizeBytes()
+            _cachedTrackIds.value = emptySet()
             showBanner("已清理流媒体播放缓存")
         }
     }
@@ -1521,6 +1728,67 @@ class HeliumViewModel(
     fun setMiniPlayerLyricsEnabled(enabled: Boolean) {
         viewModelScope.launch {
             configStore.setMiniPlayerLyricsEnabled(enabled)
+        }
+    }
+
+    fun setCornerStyle(style: com.helium.musicplayer.core.model.CornerStyle) {
+        viewModelScope.launch {
+            configStore.setCornerStyle(style)
+        }
+    }
+
+    fun setStartupAutoResume(enabled: Boolean) {
+        viewModelScope.launch {
+            configStore.setStartupAutoResume(enabled)
+            showBanner(if (enabled) "启动时将自动接着播放上次曲目" else "启动时将摆好暂停，等待手动播放")
+        }
+    }
+
+    fun setCrossfadeSkipSameAlbum(enabled: Boolean) {
+        viewModelScope.launch {
+            configStore.setCrossfadeSkipSameAlbum(enabled)
+        }
+    }
+
+    fun setShowCacheBadgesOnline(enabled: Boolean) {
+        viewModelScope.launch {
+            configStore.setShowCacheBadgesOnline(enabled)
+        }
+    }
+
+    fun moveHomeSection(fromIndex: Int, toIndex: Int) {
+        val current = preferences.value.homeSectionOrder.toMutableList()
+        if (fromIndex !in current.indices || toIndex !in current.indices || fromIndex == toIndex) return
+        val item = current.removeAt(fromIndex)
+        current.add(toIndex, item)
+        viewModelScope.launch { configStore.setHomeSectionOrder(current) }
+    }
+
+    fun toggleHomeSectionVisible(section: com.helium.musicplayer.core.model.HomeSectionKind) {
+        val hidden = preferences.value.hiddenHomeSections.toMutableSet()
+        if (section in hidden) hidden.remove(section) else hidden.add(section)
+        viewModelScope.launch { configStore.setHiddenHomeSections(hidden) }
+    }
+
+    fun resetHomeLayout() {
+        viewModelScope.launch {
+            configStore.setHomeSectionOrder(com.helium.musicplayer.core.model.HomeSectionKind.entries)
+            configStore.setHiddenHomeSections(emptySet())
+            showBanner("已恢复默认首页布局")
+        }
+    }
+
+    fun clearPlayHistory() {
+        viewModelScope.launch(Dispatchers.IO) {
+            cacheDao.clearPlayHistory()
+            showBanner("已清空单曲播放记录")
+        }
+    }
+
+    fun clearRecentPlaySources() {
+        viewModelScope.launch(Dispatchers.IO) {
+            cacheDao.clearRecentPlaySources()
+            showBanner("已清空最近播放来源")
         }
     }
 

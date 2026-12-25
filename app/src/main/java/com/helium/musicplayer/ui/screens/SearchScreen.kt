@@ -86,6 +86,8 @@ fun SearchScreen(
     pinnedHistory: List<String> = emptyList(),
     isOffline: Boolean = false,
     artistAvatarMap: Map<String, String> = emptyMap(),
+    cachedTrackIds: Set<String> = emptySet(),
+    showCacheBadges: Boolean = true,
     currentTrackId: String?,
     isPlaying: Boolean = false,
     activeDownloads: Map<String, Float>,
@@ -102,6 +104,8 @@ fun SearchScreen(
     onDeleteOffline: (String) -> Unit,
     onShowSpecs: (Track) -> Unit,
     onToggleStar: (Track) -> Unit,
+    onStartTrackMix: (Track) -> Unit = {},
+    onStartArtistMix: (String) -> Unit = {},
     onOpenAlbum: (Album) -> Unit,
     onOpenArtist: (Artist) -> Unit,
     onOpenPlaylist: (Playlist) -> Unit = {},
@@ -409,10 +413,18 @@ fun SearchScreen(
                                     .padding(horizontal = 12.dp)
                                     .background(SaltTheme.colors.subBackground)
                             ) {
+                                val isCached = track.id in cachedTrackIds
+                                val isDimmed = isOffline &&
+                                    track.sourceType != com.helium.musicplayer.core.model.SourceType.LOCAL &&
+                                    !track.isDownloadedOffline &&
+                                    !isCached
                                 TrackRow(
                                     track = track,
                                     isCurrent = track.id == currentTrackId,
                                     isPlaying = isPlaying,
+                                    isStreamCached = isCached,
+                                    showCacheBadge = showCacheBadges,
+                                    isDimmedOffline = isDimmed,
                                     downloadProgress = activeDownloads[track.id],
                                     onClick = { onPlayTracks(filteredTracks, index) },
                                     onToggleStar = { onToggleStar(track) },
@@ -421,7 +433,9 @@ fun SearchScreen(
                                     onAddToPlaylist = { onAddToPlaylist(track) },
                                     onDownloadOffline = { onDownloadOffline(track) },
                                     onDeleteOffline = { onDeleteOffline(track.id) },
-                                    onShowSpecs = { onShowSpecs(track) }
+                                    onShowSpecs = { onShowSpecs(track) },
+                                    onStartTrackMix = { onStartTrackMix(track) },
+                                    onStartArtistMix = { onStartArtistMix(track.artist) }
                                 )
                                 if (index < filteredTracks.lastIndex) {
                                     ItemDivider(startIndent = 72.dp)

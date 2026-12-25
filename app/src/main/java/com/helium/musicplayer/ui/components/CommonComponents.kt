@@ -11,9 +11,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -45,6 +47,7 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.AlertDialog
@@ -299,6 +302,7 @@ fun AnimatedPlayingIndicator(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TrackRow(
     track: Track,
@@ -313,19 +317,36 @@ fun TrackRow(
     onDeleteOffline: (() -> Unit)? = null,
     onShowSpecs: (() -> Unit)? = null,
     onRemoveFromPlaylist: (() -> Unit)? = null,
+    onStartTrackMix: (() -> Unit)? = null,
+    onStartArtistMix: (() -> Unit)? = null,
+    isStreamCached: Boolean = false,
+    showCacheBadge: Boolean = true,
+    isDimmedOffline: Boolean = false,
     downloadProgress: Float? = null,
     trackNumberPrefix: Int? = null,
     showSourceBadge: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    var menuExpanded by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    val corners = com.helium.musicplayer.ui.theme.LocalHeliumCorners.current
+    var showActionSheet by remember { mutableStateOf(false) }
     val hasMenu = onPlayNext != null || onAddToQueue != null || onAddToPlaylist != null ||
-        onDownloadOffline != null || onShowSpecs != null || onRemoveFromPlaylist != null
+        onDownloadOffline != null || onShowSpecs != null || onRemoveFromPlaylist != null ||
+        onStartTrackMix != null || onStartArtistMix != null
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .graphicsLayer { alpha = if (isDimmedOffline) 0.42f else 1f }
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = if (hasMenu) {
+                    {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        showActionSheet = true
+                    }
+                } else null
+            )
             .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -387,7 +408,7 @@ fun TrackRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
-                if (track.isDownloadedOffline) {
+                if (showCacheBadge && track.isDownloadedOffline) {
                     Icon(
                         imageVector = Icons.Rounded.OfflinePin,
                         contentDescription = "已离线下载",
@@ -400,6 +421,13 @@ fun TrackRow(
                         modifier = Modifier.size(14.dp),
                         strokeWidth = 2.dp,
                         color = SaltTheme.colors.highlight
+                    )
+                } else if (showCacheBadge && isStreamCached && track.sourceType != SourceType.LOCAL) {
+                    Icon(
+                        imageVector = Icons.Rounded.RadioButtonUnchecked,
+                        contentDescription = "已本机缓存",
+                        tint = SaltTheme.colors.highlight.copy(alpha = 0.72f),
+                        modifier = Modifier.size(13.dp)
                     )
                 }
             }
@@ -466,69 +494,37 @@ fun TrackRow(
         }
 
         if (hasMenu) {
-            Box {
-                IconButton(
-                    onClick = { menuExpanded = true },
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = "更多操作",
-                        tint = SaltTheme.colors.subText,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
-                    containerColor = SaltTheme.colors.subBackground
-                ) {
-                    onPlayNext?.let { action ->
-                        DropdownMenuItem(
-                            text = { Text("下一首播放") },
-                            onClick = { menuExpanded = false; action() }
-                        )
-                    }
-                    onAddToQueue?.let { action ->
-                        DropdownMenuItem(
-                            text = { Text("加入播放队尾") },
-                            onClick = { menuExpanded = false; action() }
-                        )
-                    }
-                    if (onAddToPlaylist != null && track.sourceType == SourceType.NAVIDROME) {
-                        DropdownMenuItem(
-                            text = { Text("添加到歌单") },
-                            onClick = { menuExpanded = false; onAddToPlaylist() }
-                        )
-                    }
-                    if (track.sourceType != SourceType.LOCAL) {
-                        if (track.isDownloadedOffline && onDeleteOffline != null) {
-                            DropdownMenuItem(
-                                text = { Text("删除离线文件") },
-                                onClick = { menuExpanded = false; onDeleteOffline() }
-                            )
-                        } else if (onDownloadOffline != null) {
-                            DropdownMenuItem(
-                                text = { Text("离线下载到本地") },
-                                onClick = { menuExpanded = false; onDownloadOffline() }
-                            )
-                        }
-                    }
-                    onRemoveFromPlaylist?.let { action ->
-                        DropdownMenuItem(
-                            text = { Text("从当前歌单移除", color = Color(0xFFE53935)) },
-                            onClick = { menuExpanded = false; action() }
-                        )
-                    }
-                    onShowSpecs?.let { action ->
-                        DropdownMenuItem(
-                            text = { Text("音频规格详情") },
-                            onClick = { menuExpanded = false; action() }
-                        )
-                    }
-                }
+            IconButton(
+                onClick = { showActionSheet = true },
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "更多操作",
+                    tint = SaltTheme.colors.subText,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
+    }
+
+    if (showActionSheet && hasMenu) {
+        TrackActionSheet(
+            track = track,
+            isStreamCached = isStreamCached,
+            onDismiss = { showActionSheet = false },
+            onPlayNow = onClick,
+            onPlayNext = onPlayNext,
+            onAddToQueue = onAddToQueue,
+            onAddToPlaylist = if (track.sourceType == SourceType.NAVIDROME) onAddToPlaylist else null,
+            onStartTrackMix = onStartTrackMix,
+            onStartArtistMix = onStartArtistMix,
+            onToggleStar = onToggleStar,
+            onDownloadOffline = onDownloadOffline,
+            onDeleteOffline = onDeleteOffline,
+            onShowSpecs = onShowSpecs,
+            onRemoveFromPlaylist = onRemoveFromPlaylist
+        )
     }
 }
 
@@ -558,7 +554,12 @@ fun MiniPlayerBar(
     var thresholdHapticFired by remember { mutableStateOf(false) }
     var verticalDragTotal by remember { mutableFloatStateOf(0f) }
     val heartScale = remember { Animatable(1f) }
-    val shape = RoundedCornerShape(10.dp)
+    val corners = com.helium.musicplayer.ui.theme.LocalHeliumCorners.current
+    val shape = when (corners.style) {
+        com.helium.musicplayer.core.model.CornerStyle.SOFT_PILL -> RoundedCornerShape(26.dp)
+        com.helium.musicplayer.core.model.CornerStyle.STANDARD -> RoundedCornerShape(16.dp)
+        com.helium.musicplayer.core.model.CornerStyle.SUBTLE -> RoundedCornerShape(10.dp)
+    }
 
     val activeMiniLyric = remember(
         showLyrics,
@@ -885,11 +886,16 @@ fun MiniPlayerBar(
 
             Spacer(modifier = Modifier.width(8.dp))
 
-            // Circular progress ring wrapping play/pause button
+            // Circular progress ring wrapping play/pause button with spring press & icon morph
             Box(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
+                    .let { base ->
+                        with(com.helium.musicplayer.ui.theme.MotionTokens) {
+                            base
+                        }
+                    }
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onTogglePlayPause()
@@ -930,12 +936,27 @@ fun MiniPlayerBar(
                             color = playIconTint
                         )
                     } else {
-                        Icon(
-                            imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (playbackState.isPlaying) "暂停" else "播放",
-                            tint = playIconTint,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        AnimatedContent(
+                            targetState = playbackState.isPlaying,
+                            transitionSpec = {
+                                (androidx.compose.animation.scaleIn(
+                                    animationSpec = com.helium.musicplayer.ui.theme.MotionTokens.tactileSpring(),
+                                    initialScale = 0.65f
+                                ) + fadeIn(tween(110))) togetherWith
+                                    (androidx.compose.animation.scaleOut(
+                                        animationSpec = tween(90),
+                                        targetScale = 0.65f
+                                    ) + fadeOut(tween(90)))
+                            },
+                            label = "miniPlayPauseMorph"
+                        ) { playing ->
+                            Icon(
+                                imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (playing) "暂停" else "播放",
+                                tint = playIconTint,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1178,9 +1199,10 @@ fun FilterPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val corners = com.helium.musicplayer.ui.theme.LocalHeliumCorners.current
     val bg = if (selected) SaltTheme.colors.highlight else SaltTheme.colors.subBackground
     val fg = if (selected) SaltTheme.colors.onHighlight else SaltTheme.colors.text
-    val shape = RoundedCornerShape(6.dp)
+    val shape = corners.pillShape
     Box(
         modifier = modifier
             .clip(shape)

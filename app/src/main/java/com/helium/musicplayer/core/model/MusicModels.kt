@@ -29,6 +29,48 @@ enum class MiniPlayerStyle(val label: String, val subtitle: String) {
 }
 
 @Serializable
+enum class CornerStyle(
+    val label: String,
+    val subtitle: String,
+    val smallDp: Int,
+    val mediumDp: Int,
+    val largeDp: Int,
+    val pillDp: Int
+) {
+    SUBTLE("微圆角", "干练微圆角建筑感（默认）", 4, 8, 12, 8),
+    STANDARD("标准圆角", "温润均衡的卡片与弹窗圆角", 8, 14, 18, 14),
+    SOFT_PILL("柔和胶囊", "大圆角卡片与全圆胶囊按钮", 12, 20, 26, 50)
+}
+
+@Serializable
+enum class HomeSectionKind(val label: String, val subtitle: String) {
+    HERO("问候与曲库概览", "顶部问候卡片与曲目/专辑/歌手/歌单统计"),
+    MIXES("混音", "AI 歌单与常听/最爱/最近/随机混音"),
+    REDISCOVERY("拾遗", "从曲库和 60 天播放记录中挖掘遗珠"),
+    RECENT("最近播放", "快速回到最近听过的来源与单曲"),
+    NEW_ARRIVALS("新到的", "近期入库与最新收藏横向画廊"),
+    STATS("听歌统计", "7/30 天听歌曲线、习惯画像与月度报告")
+}
+
+@Serializable
+enum class RecentSourceKind(val label: String) {
+    MIX("混音"),
+    PLAYLIST("歌单"),
+    ALBUM("专辑"),
+    ARTIST("歌手"),
+    REDISCOVERY("拾遗"),
+    FAVORITES("收藏")
+}
+
+data class ServerHealthInfo(
+    val serverId: String,
+    val latencyMs: Long? = null,
+    val isReachable: Boolean = false,
+    val lastCheckedMs: Long = 0L,
+    val errorSummary: String? = null
+)
+
+@Serializable
 enum class LocalScanMode(val label: String) {
     ALL("全部扫描"),
     INCLUDE_ONLY("仅扫描指定目录"),
@@ -286,6 +328,7 @@ data class PlaybackUiState(
     val sleepTimer: SleepTimerState = SleepTimerState(),
     val equalizer: EqualizerUiState = EqualizerUiState(),
     val activeReplayGainDb: Float? = null,
+    val isRecovering: Boolean = false,
     val errorMessage: String? = null
 )
 

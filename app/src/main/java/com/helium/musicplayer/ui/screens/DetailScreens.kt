@@ -60,6 +60,9 @@ fun AlbumDetailScreen(
     currentTrackId: String?,
     isPlaying: Boolean = false,
     activeDownloads: Map<String, Float>,
+    cachedTrackIds: Set<String> = emptySet(),
+    showCacheBadges: Boolean = true,
+    isOfflineOrDisconnected: Boolean = false,
     onBack: () -> Unit,
     onPlayTracks: (List<Track>, Int) -> Unit,
     onPlayNext: (Track) -> Unit,
@@ -70,6 +73,8 @@ fun AlbumDetailScreen(
     onDeleteOffline: (String) -> Unit,
     onShowSpecs: (Track) -> Unit,
     onToggleStar: (Track) -> Unit,
+    onStartTrackMix: (Track) -> Unit = {},
+    onStartArtistMix: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val album = state.album
@@ -189,10 +194,18 @@ fun AlbumDetailScreen(
                         .padding(horizontal = 12.dp)
                         .background(SaltTheme.colors.subBackground)
                 ) {
+                    val isCached = track.id in cachedTrackIds
+                    val isDimmed = isOfflineOrDisconnected &&
+                        track.sourceType != com.helium.musicplayer.core.model.SourceType.LOCAL &&
+                        !track.isDownloadedOffline &&
+                        !isCached
                     TrackRow(
                         track = track,
                         isCurrent = track.id == currentTrackId,
                         isPlaying = isPlaying,
+                        isStreamCached = isCached,
+                        showCacheBadge = showCacheBadges,
+                        isDimmedOffline = isDimmed,
                         downloadProgress = activeDownloads[track.id],
                         onClick = { onPlayTracks(state.tracks, index) },
                         onToggleStar = { onToggleStar(track) },
@@ -202,6 +215,8 @@ fun AlbumDetailScreen(
                         onDownloadOffline = { onDownloadTrack(track) },
                         onDeleteOffline = { onDeleteOffline(track.id) },
                         onShowSpecs = { onShowSpecs(track) },
+                        onStartTrackMix = { onStartTrackMix(track) },
+                        onStartArtistMix = { onStartArtistMix(track.artist) },
                         trackNumberPrefix = track.trackNumber ?: (index + 1),
                         showSourceBadge = false
                     )
@@ -363,6 +378,9 @@ fun PlaylistDetailScreen(
     currentTrackId: String?,
     isPlaying: Boolean = false,
     activeDownloads: Map<String, Float>,
+    cachedTrackIds: Set<String> = emptySet(),
+    showCacheBadges: Boolean = true,
+    isOfflineOrDisconnected: Boolean = false,
     onBack: () -> Unit,
     onPlayTracks: (List<Track>, Int) -> Unit,
     onPlayNext: (Track) -> Unit,
@@ -372,6 +390,8 @@ fun PlaylistDetailScreen(
     onDeleteOffline: (String) -> Unit,
     onShowSpecs: (Track) -> Unit,
     onToggleStar: (Track) -> Unit,
+    onStartTrackMix: (Track) -> Unit = {},
+    onStartArtistMix: (String) -> Unit = {},
     onRenamePlaylist: (Playlist, String) -> Unit,
     onDeletePlaylist: (Playlist) -> Unit,
     onRemoveTrackAt: (Playlist, Int) -> Unit,
@@ -468,10 +488,18 @@ fun PlaylistDetailScreen(
                         .padding(horizontal = 12.dp)
                         .background(SaltTheme.colors.subBackground)
                 ) {
+                    val isCached = track.id in cachedTrackIds
+                    val isDimmed = isOfflineOrDisconnected &&
+                        track.sourceType != com.helium.musicplayer.core.model.SourceType.LOCAL &&
+                        !track.isDownloadedOffline &&
+                        !isCached
                     TrackRow(
                         track = track,
                         isCurrent = track.id == currentTrackId,
                         isPlaying = isPlaying,
+                        isStreamCached = isCached,
+                        showCacheBadge = showCacheBadges,
+                        isDimmedOffline = isDimmed,
                         downloadProgress = activeDownloads[track.id],
                         onClick = { onPlayTracks(state.tracks, index) },
                         onToggleStar = { onToggleStar(track) },
@@ -480,6 +508,8 @@ fun PlaylistDetailScreen(
                         onDownloadOffline = { onDownloadTrack(track) },
                         onDeleteOffline = { onDeleteOffline(track.id) },
                         onShowSpecs = { onShowSpecs(track) },
+                        onStartTrackMix = { onStartTrackMix(track) },
+                        onStartArtistMix = { onStartArtistMix(track.artist) },
                         onRemoveFromPlaylist = if (state.canEdit && playlist != null) {
                             { onRemoveTrackAt(playlist, index) }
                         } else null

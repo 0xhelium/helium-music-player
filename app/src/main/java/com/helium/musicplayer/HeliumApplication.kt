@@ -32,6 +32,21 @@ class AppContainer(context: Context) {
         .retryOnConnectionFailure(true)
         .build()
 
+    /**
+     * Dedicated OkHttpClient for long-lived media streaming & prefetching.
+     * Avoids premature 30s SocketTimeoutException when ExoPlayer pauses reading from the
+     * upstream socket while playing from its in-memory buffer, and sends HTTP/2 pings to
+     * keep NAT/reverse-proxy connections alive.
+     */
+    val streamHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .addInterceptor(authHeaderStore.createInterceptor())
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .pingInterval(30, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
     val database: HeliumDatabase = HeliumDatabase.create(appContext)
     val serverConfigStore: ServerConfigStore = ServerConfigStore(appContext)
     val networkMonitor: NetworkQualityMonitor = NetworkQualityMonitor(appContext)
@@ -92,7 +107,7 @@ class AppContainer(context: Context) {
         configStore = serverConfigStore,
         equalizerController = equalizerController,
         audioCacheManager = audioCacheManager,
-        httpClient = httpClient,
+        httpClient = streamHttpClient,
         deepSeekService = deepSeekService,
         metadataEnrichmentService = metadataEnrichmentService,
         cacheDao = database.libraryCacheDao()

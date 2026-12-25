@@ -19,8 +19,10 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
@@ -141,7 +143,9 @@ class HeliumPlaybackService : MediaLibraryService() {
             index: Int,
             expectedMediaId: String,
             newItem: MediaItem,
-            preserveCurrentPosition: Boolean = false
+            preserveCurrentPosition: Boolean = false,
+            explicitResumePosMs: Long = -1L,
+            forcePrepareAndPlay: Boolean = false
         ): Boolean {
             val session = activeSessionRef?.get() ?: return false
             val apply = {
@@ -151,14 +155,18 @@ class HeliumPlaybackService : MediaLibraryService() {
                         player.getMediaItemAt(index).mediaId == expectedMediaId
                     ) {
                         val isCurrent = index == player.currentMediaItemIndex
-                        val savedPos = if (isCurrent && preserveCurrentPosition) player.currentPosition.coerceAtLeast(0L) else -1L
-                        val wasPlaying = isCurrent && player.playWhenReady
+                        val savedPos = when {
+                            explicitResumePosMs >= 0L -> explicitResumePosMs
+                            isCurrent && preserveCurrentPosition -> player.currentPosition.coerceAtLeast(0L)
+                            else -> -1L
+                        }
+                        val wasPlaying = forcePrepareAndPlay || (isCurrent && player.playWhenReady)
                         player.replaceMediaItem(index, newItem)
-                        if (isCurrent && player.currentMediaItemIndex != index && index in 0 until player.mediaItemCount) {
+                        if (isCurrent && (player.currentMediaItemIndex != index || savedPos > 0L || forcePrepareAndPlay)) {
                             player.seekTo(index, savedPos.coerceAtLeast(0L))
-                            if (wasPlaying) player.play()
-                        } else if (isCurrent && savedPos > 0L) {
-                            player.seekTo(index, savedPos)
+                            if (forcePrepareAndPlay || player.playbackState == Player.STATE_IDLE) {
+                                player.prepare()
+                            }
                             if (wasPlaying) player.play()
                         }
                     }
@@ -185,15 +193,34 @@ class HeliumPlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         val app = application as HeliumApplication
-        val okHttpFactory = OkHttpDataSource.Factory(app.container.httpClient)
-            .setUserAgent("HeliumMusicPlayer/0.9.1")
+        val okHttpFactory = OkHttpDataSource.Factory(app.container.streamHttpClient)
+            .setUserAgent("HeliumMusicPlayer/0.9.2")
         val upstreamFactory = DefaultDataSource.Factory(this, okHttpFactory)
         val cacheDataSourceFactory = CacheDataSource.Factory()
             .setCache(app.container.audioCacheManager.getOrCreateCache())
             .setUpstreamDataSourceFactory(upstreamFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
+        val loadErrorPolicy = object : DefaultLoadErrorHandlingPolicy(6) {
+            override fun getRetryDelayMsFor(loadErrorInfo: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                val base = super.getRetryDelayMsFor(loadErrorInfo)
+                if (base == C.TIME_UNSET) return C.TIME_UNSET
+                return base.coerceAtMost(5_000L)
+            }
+        }
+
         val mediaSourceFactory = DefaultMediaSourceFactory(cacheDataSourceFactory)
+            .setLoadErrorHandlingPolicy(loadErrorPolicy)
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 30_000,
+                /* maxBufferMs = */ 120_000,
+                /* bufferForPlaybackMs = */ 1_500,
+                /* bufferForPlaybackAfterRebufferMs = */ 3_000
+            )
+            .setBackBuffer(30_000, /* retainBackBufferFromKeyframe = */ true)
+            .build()
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -202,8 +229,10 @@ class HeliumPlaybackService : MediaLibraryService() {
 
         val player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(mediaSourceFactory)
+            .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus= */ true)
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
 
         app.container.equalizerController.attachToSession(player.audioSessionId)
@@ -583,7 +612,7 @@ class HeliumPlaybackService : MediaLibraryService() {
         return MediaItem.Builder()
             .setMediaId(id)
             .setUri(effectivePlaybackUri)
-            .setCustomCacheKey(id)
+            .setCustomCacheKey(AudioCacheManager.buildCacheKey(this))
             .setMediaMetadata(md.build())
             .build()
     }

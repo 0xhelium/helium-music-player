@@ -7,9 +7,12 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.helium.musicplayer.core.model.AppColorTheme
+import com.helium.musicplayer.core.model.CornerStyle
+import com.helium.musicplayer.core.model.HomeSectionKind
 import com.helium.musicplayer.core.model.LocalScanMode
 import com.helium.musicplayer.core.model.MiniPlayerStyle
 import com.helium.musicplayer.core.model.PlayerCoverStyle
@@ -34,6 +37,7 @@ data class AppPreferences(
     val selectedSourceFilter: String = SOURCE_FILTER_ALL,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val colorTheme: AppColorTheme = AppColorTheme.WARM_SAND_OLIVE,
+    val cornerStyle: CornerStyle = CornerStyle.SUBTLE,
     val dynamicPlayerBackground: Boolean = true,
     val playerCoverStyle: PlayerCoverStyle = PlayerCoverStyle.CLASSIC,
     val miniPlayerStyle: MiniPlayerStyle = MiniPlayerStyle.FROSTED_GLASS,
@@ -48,7 +52,13 @@ data class AppPreferences(
     val deepSeekCandidateLimit: Int = DEFAULT_DEEPSEEK_CANDIDATE_LIMIT,
     val offlineModeEnabled: Boolean = false,
     val autoplayEnabled: Boolean = true,
+    val startupAutoResume: Boolean = false,
     val crossfadeDurationSec: Int = 0,
+    val crossfadeSkipSameAlbum: Boolean = true,
+    val showCacheBadgesOnline: Boolean = true,
+    val homeSectionOrder: List<HomeSectionKind> = HomeSectionKind.entries,
+    val hiddenHomeSections: Set<HomeSectionKind> = emptySet(),
+    val lastLibrarySyncMs: Long = 0L,
     val lyricAlignmentLeft: Boolean = false,
     val miniPlayerLyricsEnabled: Boolean = true,
     val searchHistory: List<String> = emptyList(),
@@ -96,6 +106,7 @@ class ServerConfigStore(private val context: Context) {
         val SOURCE_FILTER = stringPreferencesKey("source_filter")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val COLOR_THEME = stringPreferencesKey("color_theme")
+        val CORNER_STYLE = stringPreferencesKey("corner_style")
         val DYNAMIC_PLAYER_BG = booleanPreferencesKey("dynamic_player_bg")
         val PLAYER_COVER_STYLE = stringPreferencesKey("player_cover_style")
         val MINI_PLAYER_STYLE = stringPreferencesKey("mini_player_style")
@@ -111,7 +122,13 @@ class ServerConfigStore(private val context: Context) {
         val DEEPSEEK_CANDIDATE_LIMIT = intPreferencesKey("deepseek_candidate_limit")
         val OFFLINE_MODE_ENABLED = booleanPreferencesKey("offline_mode_enabled")
         val AUTOPLAY_ENABLED = booleanPreferencesKey("autoplay_enabled")
+        val STARTUP_AUTO_RESUME = booleanPreferencesKey("startup_auto_resume")
         val CROSSFADE_DURATION_SEC = intPreferencesKey("crossfade_duration_sec")
+        val CROSSFADE_SKIP_SAME_ALBUM = booleanPreferencesKey("crossfade_skip_same_album")
+        val SHOW_CACHE_BADGES_ONLINE = booleanPreferencesKey("show_cache_badges_online")
+        val HOME_SECTION_ORDER_JSON = stringPreferencesKey("home_section_order_json")
+        val HIDDEN_HOME_SECTIONS_JSON = stringPreferencesKey("hidden_home_sections_json")
+        val LAST_LIBRARY_SYNC_MS = longPreferencesKey("last_library_sync_ms")
         val LYRIC_ALIGNMENT_LEFT = booleanPreferencesKey("lyric_alignment_left")
         val MINI_PLAYER_LYRICS = booleanPreferencesKey("mini_player_lyrics")
         val SEARCH_HISTORY_JSON = stringPreferencesKey("search_history_json")
@@ -145,6 +162,15 @@ class ServerConfigStore(private val context: Context) {
         val colorTheme = prefs[Keys.COLOR_THEME]?.let {
             runCatching { AppColorTheme.valueOf(it) }.getOrNull()
         } ?: AppColorTheme.WARM_SAND_OLIVE
+        val cornerStyle = prefs[Keys.CORNER_STYLE]?.let {
+            runCatching { CornerStyle.valueOf(it) }.getOrNull()
+        } ?: CornerStyle.SUBTLE
+        val rawOrder = decodeStringList(prefs[Keys.HOME_SECTION_ORDER_JSON])
+            .mapNotNull { name -> runCatching { HomeSectionKind.valueOf(name) }.getOrNull() }
+        val homeSectionOrder = (rawOrder + HomeSectionKind.entries).distinct()
+        val hiddenHomeSections = decodeStringList(prefs[Keys.HIDDEN_HOME_SECTIONS_JSON])
+            .mapNotNull { name -> runCatching { HomeSectionKind.valueOf(name) }.getOrNull() }
+            .toSet()
         val coverStyle = prefs[Keys.PLAYER_COVER_STYLE]?.let {
             runCatching { PlayerCoverStyle.valueOf(it) }.getOrNull()
         } ?: PlayerCoverStyle.CLASSIC
@@ -174,6 +200,7 @@ class ServerConfigStore(private val context: Context) {
             selectedSourceFilter = validFilter,
             themeMode = themeMode,
             colorTheme = colorTheme,
+            cornerStyle = cornerStyle,
             dynamicPlayerBackground = prefs[Keys.DYNAMIC_PLAYER_BG] ?: true,
             playerCoverStyle = coverStyle,
             miniPlayerStyle = miniPlayerStyle,
@@ -191,7 +218,13 @@ class ServerConfigStore(private val context: Context) {
                 ?: AppPreferences.DEFAULT_DEEPSEEK_CANDIDATE_LIMIT).coerceIn(150, 500),
             offlineModeEnabled = prefs[Keys.OFFLINE_MODE_ENABLED] ?: false,
             autoplayEnabled = prefs[Keys.AUTOPLAY_ENABLED] ?: true,
+            startupAutoResume = prefs[Keys.STARTUP_AUTO_RESUME] ?: false,
             crossfadeDurationSec = (prefs[Keys.CROSSFADE_DURATION_SEC] ?: 0).coerceIn(0, 8),
+            crossfadeSkipSameAlbum = prefs[Keys.CROSSFADE_SKIP_SAME_ALBUM] ?: true,
+            showCacheBadgesOnline = prefs[Keys.SHOW_CACHE_BADGES_ONLINE] ?: true,
+            homeSectionOrder = homeSectionOrder,
+            hiddenHomeSections = hiddenHomeSections,
+            lastLibrarySyncMs = prefs[Keys.LAST_LIBRARY_SYNC_MS] ?: 0L,
             lyricAlignmentLeft = prefs[Keys.LYRIC_ALIGNMENT_LEFT] ?: false,
             miniPlayerLyricsEnabled = prefs[Keys.MINI_PLAYER_LYRICS] ?: true,
             searchHistory = searchHistory,
@@ -249,6 +282,39 @@ class ServerConfigStore(private val context: Context) {
 
     suspend fun setColorTheme(colorTheme: AppColorTheme) {
         context.heliumDataStore.edit { it[Keys.COLOR_THEME] = colorTheme.name }
+    }
+
+    suspend fun setCornerStyle(style: CornerStyle) {
+        context.heliumDataStore.edit { it[Keys.CORNER_STYLE] = style.name }
+    }
+
+    suspend fun setStartupAutoResume(enabled: Boolean) {
+        context.heliumDataStore.edit { it[Keys.STARTUP_AUTO_RESUME] = enabled }
+    }
+
+    suspend fun setCrossfadeSkipSameAlbum(enabled: Boolean) {
+        context.heliumDataStore.edit { it[Keys.CROSSFADE_SKIP_SAME_ALBUM] = enabled }
+    }
+
+    suspend fun setShowCacheBadgesOnline(enabled: Boolean) {
+        context.heliumDataStore.edit { it[Keys.SHOW_CACHE_BADGES_ONLINE] = enabled }
+    }
+
+    suspend fun setHomeSectionOrder(order: List<HomeSectionKind>) {
+        val full = (order + HomeSectionKind.entries).distinct()
+        context.heliumDataStore.edit {
+            it[Keys.HOME_SECTION_ORDER_JSON] = json.encodeToString(full.map { s -> s.name })
+        }
+    }
+
+    suspend fun setHiddenHomeSections(hidden: Set<HomeSectionKind>) {
+        context.heliumDataStore.edit {
+            it[Keys.HIDDEN_HOME_SECTIONS_JSON] = json.encodeToString(hidden.map { s -> s.name })
+        }
+    }
+
+    suspend fun setLastLibrarySyncMs(timestampMs: Long) {
+        context.heliumDataStore.edit { it[Keys.LAST_LIBRARY_SYNC_MS] = timestampMs }
     }
 
     suspend fun setDynamicPlayerBackground(enabled: Boolean) {

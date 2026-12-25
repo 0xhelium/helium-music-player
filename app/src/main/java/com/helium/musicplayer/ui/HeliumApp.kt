@@ -90,10 +90,12 @@ import com.helium.musicplayer.ui.screens.NowPlayingScreen
 import com.helium.musicplayer.ui.screens.OfflineCenterScreen
 import com.helium.musicplayer.ui.screens.PlaylistDetailScreen
 import com.helium.musicplayer.ui.screens.PlaylistsTabScreen
+import com.helium.musicplayer.ui.screens.RecentPlaysScreen
 import com.helium.musicplayer.ui.screens.SearchScreen
 import com.helium.musicplayer.ui.screens.ServerEditorScreen
 import com.helium.musicplayer.ui.screens.SettingsScreen
 import com.helium.musicplayer.ui.theme.HeliumTheme
+import com.helium.musicplayer.ui.theme.LocalHeliumCorners
 import com.helium.musicplayer.ui.theme.MotionTokens
 import com.helium.musicplayer.ui.theme.rememberReducedMotionEnabled
 import com.moriafly.salt.ui.SaltTheme
@@ -112,6 +114,7 @@ private sealed interface SubRoute {
     data object Search : SubRoute
     data object Settings : SubRoute
     data object OfflineCenter : SubRoute
+    data object RecentPlays : SubRoute
     data class AlbumDetail(val album: com.helium.musicplayer.core.model.Album) : SubRoute
     data class ArtistDetail(val artist: com.helium.musicplayer.core.model.Artist) : SubRoute
     data class PlaylistDetail(val playlist: com.helium.musicplayer.core.model.Playlist) : SubRoute
@@ -143,6 +146,11 @@ fun HeliumApp(viewModel: HeliumViewModel) {
     val aiInsightState by viewModel.aiInsightState.collectAsStateWithLifecycle()
     val artistAvatarMap by viewModel.artistAvatarMap.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
+    val serverHealthMap by viewModel.serverHealthMap.collectAsStateWithLifecycle()
+    val cachedTrackIds by viewModel.cachedTrackIds.collectAsStateWithLifecycle()
+    val recentPlaySources by viewModel.recentPlaySources.collectAsStateWithLifecycle()
+    val recentPlayHistory by viewModel.recentPlayHistory.collectAsStateWithLifecycle()
+    val isOfflineOrDisconnected = preferences.offlineModeEnabled || !networkStatus.isOnline
 
     val mainPagerState = rememberPagerState(initialPage = 0, pageCount = { MainTab.entries.size })
     var subRouteStack by remember { mutableStateOf<List<SubRoute>>(emptyList()) }
@@ -218,7 +226,10 @@ fun HeliumApp(viewModel: HeliumViewModel) {
 
     LaunchedEffect(subRouteStack) {
         when (val top = subRouteStack.lastOrNull()) {
-            SubRoute.Settings -> viewModel.refreshCacheSize()
+            SubRoute.Settings -> {
+                viewModel.refreshCacheSize()
+                viewModel.probeServerLatencies()
+            }
             is SubRoute.AlbumDetail -> {
                 if (albumDetail.album?.id != top.album.id) {
                     viewModel.openAlbum(top.album)
@@ -294,7 +305,8 @@ fun HeliumApp(viewModel: HeliumViewModel) {
 
     HeliumTheme(
         themeMode = preferences.themeMode,
-        colorTheme = preferences.colorTheme
+        colorTheme = preferences.colorTheme,
+        cornerStyle = preferences.cornerStyle
     ) {
         Box(
             modifier = Modifier
@@ -319,18 +331,26 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                         transitionSpec = {
                             val enteringSub = targetState != null && initialState == null
                             val exitingSub = targetState == null && initialState != null
-                            if (enteringSub || (targetState != null && initialState != null)) {
+                            if (reducedMotion) {
+                                fadeIn(tween(110)) togetherWith fadeOut(tween(90))
+                            } else if (enteringSub || (targetState != null && initialState != null)) {
                                 (slideInHorizontally(
-                                    animationSpec = tween(200, easing = FastOutSlowInEasing),
-                                    initialOffsetX = { it / 6 }
+                                    animationSpec = MotionTokens.pageOffsetSpring,
+                                    initialOffsetX = { it }
                                 ) + fadeIn(tween(180))) togetherWith
-                                    fadeOut(tween(140))
-                            } else if (exitingSub) {
-                                fadeIn(tween(180)) togetherWith
                                     (slideOutHorizontally(
-                                        animationSpec = tween(190, easing = FastOutSlowInEasing),
-                                        targetOffsetX = { it / 6 }
+                                        animationSpec = MotionTokens.pageOffsetSpring,
+                                        targetOffsetX = { -it / 5 }
                                     ) + fadeOut(tween(150)))
+                            } else if (exitingSub) {
+                                (slideInHorizontally(
+                                    animationSpec = MotionTokens.pageOffsetSpring,
+                                    initialOffsetX = { -it / 5 }
+                                ) + fadeIn(tween(180))) togetherWith
+                                    (slideOutHorizontally(
+                                        animationSpec = MotionTokens.pageOffsetSpring,
+                                        targetOffsetX = { it }
+                                    ) + fadeOut(tween(160)))
                             } else {
                                 fadeIn(tween(150)) togetherWith fadeOut(tween(120))
                             }
@@ -343,8 +363,10 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     state = searchState,
                                     searchHistory = preferences.searchHistory,
                                     pinnedHistory = preferences.pinnedSearchHistory,
-                                    isOffline = preferences.offlineModeEnabled || !networkStatus.isOnline,
+                                    isOffline = isOfflineOrDisconnected,
                                     artistAvatarMap = artistAvatarMap,
+                                    cachedTrackIds = cachedTrackIds,
+                                    showCacheBadges = preferences.showCacheBadgesOnline || isOfflineOrDisconnected,
                                     currentTrackId = playbackState.currentTrack?.id,
                                     isPlaying = playbackState.isPlaying,
                                     activeDownloads = activeDownloads,
@@ -353,6 +375,42 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     onTogglePinHistory = { viewModel.togglePinSearchQuery(it) },
                                     onRemoveHistory = { viewModel.removeSearchHistoryItem(it) },
                                     onClearHistory = { viewModel.clearSearchHistory() },
+                                    onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
+                                    onPlayNext = { viewModel.playNext(it) },
+                                    onAddToQueue = { viewModel.addToQueue(it) },
+                                    onAddToPlaylist = { playlistPickerTrack = it },
+                                    onDownloadOffline = { viewModel.downloadTrack(it) },
+                                    onDeleteOffline = { viewModel.deleteOfflineTrack(it) },
+                                    onShowSpecs = { specsDialogTrack = it },
+                                    onToggleStar = { viewModel.toggleStarred(it) },
+                                    onStartTrackMix = { viewModel.startMixFromTrack(it) },
+                                    onStartArtistMix = { viewModel.startMixFromArtist(it) },
+                                    onOpenAlbum = { album ->
+                                        viewModel.openAlbum(album)
+                                        pushRoute(SubRoute.AlbumDetail(album))
+                                    },
+                                    onOpenArtist = { artist ->
+                                        viewModel.openArtist(artist)
+                                        pushRoute(SubRoute.ArtistDetail(artist))
+                                    },
+                                    onOpenPlaylist = { playlist ->
+                                        viewModel.openPlaylist(playlist)
+                                        pushRoute(SubRoute.PlaylistDetail(playlist))
+                                    }
+                                )
+
+                                SubRoute.RecentPlays -> RecentPlaysScreen(
+                                    recentSources = recentPlaySources,
+                                    playHistory = recentPlayHistory,
+                                    dashboardState = homeDashboardState,
+                                    libraryState = libraryState,
+                                    artistAvatarMap = artistAvatarMap,
+                                    cachedTrackIds = cachedTrackIds,
+                                    currentTrackId = playbackState.currentTrack?.id,
+                                    onBack = { popRoute() },
+                                    onPlayMix = { viewModel.playMix(it) },
+                                    onStartTrackMix = { viewModel.startMixFromTrack(it) },
+                                    onStartArtistMix = { viewModel.startMixFromArtist(it) },
                                     onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
                                     onPlayNext = { viewModel.playNext(it) },
                                     onAddToQueue = { viewModel.addToQueue(it) },
@@ -372,7 +430,9 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     onOpenPlaylist = { playlist ->
                                         viewModel.openPlaylist(playlist)
                                         pushRoute(SubRoute.PlaylistDetail(playlist))
-                                    }
+                                    },
+                                    onClearSources = { viewModel.clearRecentPlaySources() },
+                                    onClearHistory = { viewModel.clearPlayHistory() }
                                 )
 
                                 SubRoute.OfflineCenter -> OfflineCenterScreen(
@@ -398,6 +458,8 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     streamCacheSizeBytes = streamCacheSizeBytes,
                                     coverCacheSizeBytes = coverCacheSizeBytes,
                                     offlineTracks = offlineTracks,
+                                    serverHealthMap = serverHealthMap,
+                                    totalTrackCount = libraryState.displayTrackCount,
                                     onBack = { popRoute() },
                                     onAddServer = { pushRoute(SubRoute.ServerEditor(null)) },
                                     onEditServer = { server -> pushRoute(SubRoute.ServerEditor(server)) },
@@ -411,6 +473,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     onSelectLocalMinDurationSec = { viewModel.setLocalMinDurationSec(it) },
                                     onSelectThemeMode = { viewModel.setThemeMode(it) },
                                     onSelectColorTheme = { viewModel.setColorTheme(it) },
+                                    onSelectCornerStyle = { viewModel.setCornerStyle(it) },
                                     onSelectCoverStyle = { viewModel.setPlayerCoverStyle(it) },
                                     onSelectMiniPlayerStyle = { viewModel.setMiniPlayerStyle(it) },
                                     onToggleDynamicPlayerBg = { viewModel.setDynamicPlayerBackground(it) },
@@ -419,7 +482,13 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     onToggleVivoOriginOsCard = { viewModel.setVivoOriginOsCardEnabled(it) },
                                     onToggleOfflineMode = { viewModel.setOfflineModeEnabled(it) },
                                     onToggleAutoplay = { viewModel.setAutoplayEnabled(it) },
+                                    onToggleStartupAutoResume = { viewModel.setStartupAutoResume(it) },
                                     onSelectCrossfadeSec = { viewModel.setCrossfadeDurationSec(it) },
+                                    onToggleCrossfadeSkipSameAlbum = { viewModel.setCrossfadeSkipSameAlbum(it) },
+                                    onToggleShowCacheBadgesOnline = { viewModel.setShowCacheBadgesOnline(it) },
+                                    onMoveHomeSection = { from, to -> viewModel.moveHomeSection(from, to) },
+                                    onToggleHomeSectionVisible = { viewModel.toggleHomeSectionVisible(it) },
+                                    onResetHomeLayout = { viewModel.resetHomeLayout() },
                                     onToggleLyricAlignmentLeft = { viewModel.setLyricAlignmentLeft(it) },
                                     onToggleMiniPlayerLyrics = { viewModel.setMiniPlayerLyricsEnabled(it) },
                                     onUpdateMetadataEnrich = { en, cov, lyr, art, lrc, itu, mb, dz, wk, customLrc, lfm ->
@@ -461,8 +530,14 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     currentTrackId = playbackState.currentTrack?.id,
                                     isPlaying = playbackState.isPlaying,
                                     activeDownloads = activeDownloads,
+                                    cachedTrackIds = cachedTrackIds,
+                                    showCacheBadges = preferences.showCacheBadgesOnline || isOfflineOrDisconnected,
+                                    isOfflineOrDisconnected = isOfflineOrDisconnected,
                                     onBack = { popRoute() },
-                                    onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
+                                    onPlayTracks = { tracks, idx ->
+                                        albumDetail.album?.let { viewModel.recordAlbumPlayed(it) }
+                                        viewModel.playTracks(tracks, idx)
+                                    },
                                     onPlayNext = { viewModel.playNext(it) },
                                     onAddToQueue = { viewModel.addToQueue(it) },
                                     onAddToPlaylist = { playlistPickerTrack = it },
@@ -470,13 +545,16 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     onDownloadAll = { tracks, label -> viewModel.downloadTracksBatch(tracks, label) },
                                     onDeleteOffline = { viewModel.deleteOfflineTrack(it) },
                                     onShowSpecs = { specsDialogTrack = it },
-                                    onToggleStar = { viewModel.toggleStarred(it) }
+                                    onToggleStar = { viewModel.toggleStarred(it) },
+                                    onStartTrackMix = { viewModel.startMixFromTrack(it) },
+                                    onStartArtistMix = { viewModel.startMixFromArtist(it) }
                                 )
 
                                 is SubRoute.ArtistDetail -> ArtistDetailScreen(
                                     state = artistDetail,
                                     onBack = { popRoute() },
                                     onOpenAlbum = { album ->
+                                        artistDetail.artist?.let { viewModel.recordArtistPlayed(it) }
                                         viewModel.openAlbum(album)
                                         pushRoute(SubRoute.AlbumDetail(album))
                                     },
@@ -488,8 +566,14 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     currentTrackId = playbackState.currentTrack?.id,
                                     isPlaying = playbackState.isPlaying,
                                     activeDownloads = activeDownloads,
+                                    cachedTrackIds = cachedTrackIds,
+                                    showCacheBadges = preferences.showCacheBadgesOnline || isOfflineOrDisconnected,
+                                    isOfflineOrDisconnected = isOfflineOrDisconnected,
                                     onBack = { popRoute() },
-                                    onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
+                                    onPlayTracks = { tracks, idx ->
+                                        playlistDetail.playlist?.let { viewModel.recordPlaylistPlayed(it) }
+                                        viewModel.playTracks(tracks, idx)
+                                    },
                                     onPlayNext = { viewModel.playNext(it) },
                                     onAddToQueue = { viewModel.addToQueue(it) },
                                     onDownloadTrack = { viewModel.downloadTrack(it) },
@@ -497,6 +581,8 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     onDeleteOffline = { viewModel.deleteOfflineTrack(it) },
                                     onShowSpecs = { specsDialogTrack = it },
                                     onToggleStar = { viewModel.toggleStarred(it) },
+                                    onStartTrackMix = { viewModel.startMixFromTrack(it) },
+                                    onStartArtistMix = { viewModel.startMixFromArtist(it) },
                                     onRenamePlaylist = { pl, newName -> viewModel.renamePlaylist(pl, newName) },
                                     onDeletePlaylist = { pl -> viewModel.deletePlaylist(pl) { popRoute() } },
                                     onRemoveTrackAt = { pl, idx -> viewModel.removeTrackFromPlaylist(pl, idx) }
@@ -525,11 +611,15 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                         libraryState = libraryState,
                                         dashboardState = homeDashboardState,
                                         aiInsightState = aiInsightState,
+                                        serverHealthMap = serverHealthMap,
+                                        isNetworkOnline = networkStatus.isOnline,
                                         currentTrackId = playbackState.currentTrack?.id,
                                         isPlaying = playbackState.isPlaying,
                                         onOpenSearch = { openSearch() },
                                         onOpenSettings = { pushRoute(SubRoute.Settings) },
+                                        onOpenRecentPlays = { pushRoute(SubRoute.RecentPlays) },
                                         onRefresh = { viewModel.refreshLibrary(clearLocalCache = true) },
+                                        onProbeLatency = { viewModel.probeServerLatencies() },
                                         onToggleOfflineMode = { viewModel.setOfflineModeEnabled(it) },
                                         onNavigateLibraryTab = { libTab ->
                                             viewModel.selectLibraryTab(libTab)
@@ -537,6 +627,12 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                         },
                                         onNavigatePlaylistsTab = { navigateToMainTab(MainTab.PLAYLISTS) },
                                         onPlayMix = { viewModel.playMix(it) },
+                                        onRecordRediscoveryPlayed = { key, title, count ->
+                                            viewModel.recordRediscoveryPlayed(key, title, count)
+                                        },
+                                        onRecordFavoritesPlayed = { count, coverUrl ->
+                                            viewModel.recordFavoritesPlayed(count, coverUrl)
+                                        },
                                         onOpenAiPlaylist = { showAiPlaylistSheet = true },
                                         onGenerateAiInsight = { viewModel.generateAiListeningInsight() },
                                         onOpenMonthlyReport = { showMonthlyReport = true },
@@ -564,6 +660,8 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                         preferences = preferences,
                                         libraryState = libraryState,
                                         artistAvatarMap = artistAvatarMap,
+                                        cachedTrackIds = cachedTrackIds,
+                                        isOfflineOrDisconnected = isOfflineOrDisconnected,
                                         currentTrackId = playbackState.currentTrack?.id,
                                         isPlaying = playbackState.isPlaying,
                                         activeDownloads = activeDownloads,
@@ -586,6 +684,8 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                         onDownloadBatch = { tracks, label -> viewModel.downloadTracksBatch(tracks, label) },
                                         onAddToPlaylist = { playlistPickerTrack = it },
                                         onDownloadOffline = { viewModel.downloadTrack(it) },
+                                        onStartTrackMix = { viewModel.startMixFromTrack(it) },
+                                        onStartArtistMix = { viewModel.startMixFromArtist(it) },
                                         onDeleteOffline = { viewModel.deleteOfflineTrack(it) },
                                         onShowSpecs = { specsDialogTrack = it },
                                         onToggleStar = { viewModel.toggleStarred(it) },
@@ -624,45 +724,108 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                         }
                     }
 
-                    // Floating MiniPlayerBar overlay — scrolling lists glide smoothly underneath
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = playbackState.currentTrack != null && subRouteStack.lastOrNull() !is SubRoute.ServerEditor,
-                        enter = slideInVertically(
-                            animationSpec = tween(220, easing = FastOutSlowInEasing),
-                            initialOffsetY = { it / 2 }
-                        ) + fadeIn(tween(180)),
-                        exit = slideOutVertically(
-                            animationSpec = tween(180, easing = FastOutSlowInEasing),
-                            targetOffsetY = { it / 2 }
-                        ) + fadeOut(tween(140)),
+                    // Floating MiniPlayerBar + Actionable Playback Error / Recovery Strip
+                    Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
                             .padding(bottom = 2.dp)
                     ) {
-                        MiniPlayerBar(
-                            playbackState = playbackState,
-                            style = preferences.miniPlayerStyle,
-                            showLyrics = preferences.miniPlayerLyricsEnabled,
-                            onOpenNowPlaying = {
-                                dismissedNowPlayingByGesture = false
-                                showNowPlaying = true
-                            },
-                            onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
-                            onToggleStar = { viewModel.toggleStarred(it) },
-                            onSkipNext = { viewModel.playbackController.skipNext() },
-                            onSkipPrevious = { viewModel.playbackController.skipPrevious() }
-                        )
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = !playbackState.errorMessage.isNullOrBlank() && !showNowPlaying,
+                            enter = slideInVertically(MotionTokens.pageOffsetSpring) { it / 2 } + fadeIn(tween(150)),
+                            exit = slideOutVertically(tween(160)) { it / 2 } + fadeOut(tween(120))
+                        ) {
+                            val corners = LocalHeliumCorners.current
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                                    .clip(corners.smallShape)
+                                    .background(
+                                        if (playbackState.isRecovering) SaltTheme.colors.highlight
+                                        else Color(0xFFD32F2F)
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = playbackState.errorMessage.orEmpty(),
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    maxLines = 2,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (!playbackState.isRecovering) {
+                                    Text(
+                                        text = "重试",
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .clip(corners.smallShape)
+                                            .background(Color.White.copy(alpha = 0.22f))
+                                            .clickable { viewModel.playbackController.retryCurrentPlayback() }
+                                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "✕",
+                                    color = Color.White.copy(alpha = 0.8f),
+                                    fontSize = 12.sp,
+                                    modifier = Modifier
+                                        .clickable { viewModel.playbackController.clearError() }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = playbackState.currentTrack != null && subRouteStack.lastOrNull() !is SubRoute.ServerEditor,
+                            enter = slideInVertically(
+                                animationSpec = MotionTokens.pageOffsetSpring,
+                                initialOffsetY = { it / 2 }
+                            ) + fadeIn(tween(180)),
+                            exit = slideOutVertically(
+                                animationSpec = tween(180, easing = FastOutSlowInEasing),
+                                targetOffsetY = { it / 2 }
+                            ) + fadeOut(tween(140))
+                        ) {
+                            MiniPlayerBar(
+                                playbackState = playbackState,
+                                style = preferences.miniPlayerStyle,
+                                showLyrics = preferences.miniPlayerLyricsEnabled,
+                                onOpenNowPlaying = {
+                                    dismissedNowPlayingByGesture = false
+                                    showNowPlaying = true
+                                },
+                                onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
+                                onToggleStar = { viewModel.toggleStarred(it) },
+                                onSkipNext = { viewModel.playbackController.skipNext() },
+                                onSkipPrevious = { viewModel.playbackController.skipPrevious() }
+                            )
+                        }
                     }
                 }
 
-                // Crisp subtle-corner Bottom Navigation Dock with real-time sliding pill synced to HorizontalPager
+                // Bottom Navigation Dock honoring CornerStyle with real-time sliding pill synced to HorizontalPager
                 AnimatedVisibility(
                     visible = subRouteStack.isEmpty(),
                     enter = fadeIn(tween(160)),
                     exit = fadeOut(tween(120))
                 ) {
-                    val dockShape = RoundedCornerShape(8.dp)
-                    val tabShape = RoundedCornerShape(6.dp)
+                    val corners = LocalHeliumCorners.current
+                    val dockShape = when (corners.style) {
+                        com.helium.musicplayer.core.model.CornerStyle.SOFT_PILL -> RoundedCornerShape(28.dp)
+                        com.helium.musicplayer.core.model.CornerStyle.STANDARD -> RoundedCornerShape(16.dp)
+                        com.helium.musicplayer.core.model.CornerStyle.SUBTLE -> RoundedCornerShape(8.dp)
+                    }
+                    val tabShape = when (corners.style) {
+                        com.helium.musicplayer.core.model.CornerStyle.SOFT_PILL -> RoundedCornerShape(24.dp)
+                        com.helium.musicplayer.core.model.CornerStyle.STANDARD -> RoundedCornerShape(12.dp)
+                        com.helium.musicplayer.core.model.CornerStyle.SUBTLE -> RoundedCornerShape(6.dp)
+                    }
                     val tabCount = MainTab.entries.size
                     val pagerPosition = (mainPagerState.currentPage + mainPagerState.currentPageOffsetFraction)
                         .coerceIn(0f, (tabCount - 1).toFloat())
@@ -732,18 +895,18 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                 }
             }
 
-            // Full-screen Now Playing overlay with continuous expansion and reduced-motion compliance
+            // Full-screen Now Playing overlay with expressive spring expansion
             AnimatedVisibility(
                 visible = showNowPlaying,
                 enter = if (reducedMotion) {
                     fadeIn(tween(MotionTokens.FAST_MS))
                 } else {
                     slideInVertically(
-                        animationSpec = tween(MotionTokens.PAGE_MS, easing = FastOutSlowInEasing),
-                        initialOffsetY = { (it * 0.22f).toInt() }
+                        animationSpec = MotionTokens.expressiveSpring(),
+                        initialOffsetY = { (it * 0.28f).toInt() }
                     ) + androidx.compose.animation.scaleIn(
-                        animationSpec = tween(MotionTokens.PAGE_MS, easing = FastOutSlowInEasing),
-                        initialScale = 0.94f
+                        animationSpec = MotionTokens.expressiveSpring(),
+                        initialScale = 0.93f
                     ) + fadeIn(tween(MotionTokens.FAST_MS))
                 },
                 exit = if (dismissedNowPlayingByGesture) {
@@ -752,10 +915,10 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                     fadeOut(tween(MotionTokens.FAST_MS))
                 } else {
                     slideOutVertically(
-                        animationSpec = tween(MotionTokens.PAGE_MS - 30, easing = FastOutSlowInEasing),
-                        targetOffsetY = { (it * 0.25f).toInt() }
+                        animationSpec = MotionTokens.standardSpring(),
+                        targetOffsetY = { (it * 0.28f).toInt() }
                     ) + androidx.compose.animation.scaleOut(
-                        animationSpec = tween(MotionTokens.PAGE_MS - 30, easing = FastOutSlowInEasing),
+                        animationSpec = MotionTokens.standardSpring(),
                         targetScale = 0.94f
                     ) + fadeOut(tween(MotionTokens.FAST_MS))
                 }
@@ -769,6 +932,9 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                     onSelectCoverStyle = { viewModel.setPlayerCoverStyle(it) },
                     onSelectPlaybackSpeed = { viewModel.setPlaybackSpeed(it) },
                     onRematchMetadata = { viewModel.rematchCurrentTrackMetadata() },
+                    onRetryPlayback = { viewModel.playbackController.retryCurrentPlayback() },
+                    onStartTrackMix = { viewModel.startMixFromTrack(it) },
+                    onStartArtistMix = { viewModel.startMixFromArtist(it) },
                     onOpenArtistByTrack = { track ->
                         dismissedNowPlayingByGesture = false
                         nowPlayingDismissFraction = 0f

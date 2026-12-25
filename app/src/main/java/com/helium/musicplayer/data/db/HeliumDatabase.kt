@@ -179,6 +179,18 @@ data class ArtistMetadataEnrichmentEntity(
     val updatedAtMs: Long
 )
 
+@Entity(tableName = "recent_play_sources")
+data class RecentPlaySourceEntity(
+    @PrimaryKey val sourceKey: String,
+    val kind: String,
+    val targetId: String,
+    val title: String,
+    val subtitle: String,
+    val coverArtUrl: String? = null,
+    val coverArtKey: String? = null,
+    val playedAtMs: Long
+)
+
 @Dao
 interface LibraryCacheDao {
     @Query("SELECT * FROM cached_tracks WHERE sourceId IN (:sourceIds) ORDER BY cachedAt DESC")
@@ -262,6 +274,19 @@ interface LibraryCacheDao {
     @Query("SELECT * FROM play_history WHERE playedAtMs >= :sinceMs ORDER BY playedAtMs DESC")
     suspend fun getPlayHistorySince(sinceMs: Long): List<PlayHistoryEntity>
 
+    @Query("DELETE FROM play_history")
+    suspend fun clearPlayHistory()
+
+    // Recent play sources (mixes, playlists, albums, artists, rediscovery, favorites)
+    @Query("SELECT * FROM recent_play_sources ORDER BY playedAtMs DESC LIMIT :limit")
+    fun observeRecentPlaySources(limit: Int = 60): Flow<List<RecentPlaySourceEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRecentPlaySource(entity: RecentPlaySourceEntity)
+
+    @Query("DELETE FROM recent_play_sources")
+    suspend fun clearRecentPlaySources()
+
     // AI bilingual lyric translation cache
     @Query("SELECT * FROM lyric_translations WHERE trackId = :trackId")
     suspend fun getLyricTranslation(trackId: String): LyricTranslationEntity?
@@ -340,9 +365,10 @@ interface LibraryCacheDao {
         TrackResumeEntity::class,
         TrackMoodTagEntity::class,
         TrackMetadataEnrichmentEntity::class,
-        ArtistMetadataEnrichmentEntity::class
+        ArtistMetadataEnrichmentEntity::class,
+        RecentPlaySourceEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class HeliumDatabase : RoomDatabase() {
@@ -438,13 +464,32 @@ abstract class HeliumDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS recent_play_sources (
+                        sourceKey TEXT PRIMARY KEY NOT NULL,
+                        kind TEXT NOT NULL,
+                        targetId TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        subtitle TEXT NOT NULL,
+                        coverArtUrl TEXT,
+                        coverArtKey TEXT,
+                        playedAtMs INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun create(context: Context): HeliumDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 HeliumDatabase::class.java,
                 "helium_music.db"
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
         }
     }

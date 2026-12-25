@@ -64,6 +64,12 @@ class PlaybackController(
     private var fadeJob: Job? = null
     private var autoplayJob: Job? = null
     private var rematchJob: Job? = null
+    private var recoveryJob: Job? = null
+
+    private var consecutiveErrorRetries: Int = 0
+    private var lastErrorTrackId: String? = null
+    private var lastValidPositionMs: Long = 0L
+    private var lastTransitionedTrack: Track? = null
 
     private var queueGeneration: Long = 0L
     private var scrobbledTrackId: String? = null
@@ -91,7 +97,9 @@ class PlaybackController(
     private var replayGainMode: ReplayGainMode = ReplayGainMode.TRACK
     private var baseLinearVolume: Float = 1f
     private var crossfadeDurationSec: Int = 0
+    private var crossfadeSkipSameAlbum: Boolean = true
     private var autoplayEnabled: Boolean = true
+    private var startupAutoResume: Boolean = false
     private var offlineModeEnabled: Boolean = false
     private var bluetoothLyricsEnabled: Boolean = false
     private var vivoOriginOsCardEnabled: Boolean = true
@@ -160,15 +168,22 @@ class PlaybackController(
                 return
             }
 
+            val prevTrack = lastTransitionedTrack
+            lastTransitionedTrack = current
+            recoveryJob?.cancel()
+            consecutiveErrorRetries = 0
+            lastValidPositionMs = 0L
+
             flushCurrentTrackListenedDuration()
             resetListeningTracker(current.id)
             scrobbledTrackId = null
             recordedHistoryTrackId = null
             prefetchedForTrackId = null
             lastPushedBtLyric = null
-            _state.update { it.copy(lyricOffsetMs = 0L, isTranslatingLyrics = false) }
+            _state.update { it.copy(lyricOffsetMs = 0L, isTranslatingLyrics = false, isRecovering = false, errorMessage = null) }
             applyReplayGain(current)
-            if (crossfadeDurationSec > 0 && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+            val skipCrossfadeForSameAlbum = crossfadeSkipSameAlbum && isSameAlbum(prevTrack, current)
+            if (crossfadeDurationSec > 0 && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && !skipCrossfadeForSameAlbum) {
                 rampVolume(from = 0.12f, to = baseLinearVolume, durationMs = (crossfadeDurationSec * 550L).coerceIn(600L, 2500L))
             }
             maybeRestoreLongTrackResume(current)
@@ -184,11 +199,63 @@ class PlaybackController(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            val mc = controller
+            val current = findCurrentTrack(mc) ?: _state.value.currentTrack
+            val savedPos = maxOf(
+                mc?.currentPosition?.coerceAtLeast(0L) ?: 0L,
+                lastValidPositionMs
+            )
+
+            // Reset retry counter if error occurred on a different track
+            if (current?.id != lastErrorTrackId) {
+                lastErrorTrackId = current?.id
+                consecutiveErrorRetries = 0
+            }
+
+            val isRecoverableIo = isRecoverablePlaybackError(error)
+            val canAutoRetry = mc != null &&
+                current != null &&
+                !offlineModeEnabled &&
+                isRecoverableIo &&
+                consecutiveErrorRetries < MAX_AUTO_RECOVERY_RETRIES
+
+            if (canAutoRetry) {
+                val attempt = ++consecutiveErrorRetries
+                val delayMs = (1000L shl (attempt - 1)).coerceAtMost(4000L)
+                _state.update {
+                    it.copy(
+                        isPlaying = false,
+                        isBuffering = true,
+                        isRecovering = true,
+                        errorMessage = "信号波动，正在自动重连（第 $attempt/$MAX_AUTO_RECOVERY_RETRIES 次）…"
+                    )
+                }
+                recoveryJob?.cancel()
+                recoveryJob = scope.launch {
+                    delay(delayMs)
+                    val activeMc = controller ?: return@launch
+                    val stillSameTrack = findCurrentTrack(activeMc)?.id == current!!.id
+                    if (!stillSameTrack) return@launch
+                    recoverTrackPlayback(
+                        mc = activeMc,
+                        track = current,
+                        resumePositionMs = savedPos,
+                        evictCache = true
+                    )
+                }
+                return
+            }
+
+            // Exhausted retries or non-recoverable error: explicitly clear playWhenReady so
+            // subsequent Play taps immediately recover instead of calling pause().
+            recoveryJob?.cancel()
+            runCatching { mc?.pause() }
             _state.update {
                 it.copy(
                     isPlaying = false,
                     isBuffering = false,
-                    errorMessage = "播放失败: ${error.localizedMessage ?: error.errorCodeName}"
+                    isRecovering = false,
+                    errorMessage = "播放中断：${friendlyErrorSummary(error)}（点击播放或重试继续）"
                 )
             }
         }
@@ -209,7 +276,9 @@ class PlaybackController(
                 bluetoothLyricsEnabled = prefs.bluetoothLyricsEnabled
                 vivoOriginOsCardEnabled = prefs.vivoOriginOsCardEnabled
                 crossfadeDurationSec = prefs.crossfadeDurationSec
+                crossfadeSkipSameAlbum = prefs.crossfadeSkipSameAlbum
                 autoplayEnabled = prefs.autoplayEnabled
+                startupAutoResume = prefs.startupAutoResume
                 offlineModeEnabled = prefs.offlineModeEnabled
                 playbackSpeed = prefs.playbackSpeed
                 controller?.setPlaybackSpeed(playbackSpeed)
@@ -284,8 +353,15 @@ class PlaybackController(
         }
         mc.prepare()
         val current = snapshot.queue[safeIdx]
+        lastTransitionedTrack = current
+        lastValidPositionMs = snapshot.positionMs.coerceAtLeast(0L)
         applyReplayGain(current)
         loadLyricsFor(current)
+        if (startupAutoResume) {
+            mc.volume = 0.05f
+            mc.play()
+            rampVolume(from = 0.05f, to = baseLinearVolume, durationMs = 220L)
+        }
     }
 
     fun playQueue(tracks: List<Track>, startIndex: Int = 0) {
@@ -296,12 +372,17 @@ class PlaybackController(
         autoplayJob?.cancel()
         rematchJob?.cancel()
         fadeJob?.cancel()
+        recoveryJob?.cancel()
+        consecutiveErrorRetries = 0
+        lastErrorTrackId = null
+        lastValidPositionMs = 0L
         lyricsJob?.cancel()
         coverEnrichJob?.cancel()
         translateJob?.cancel()
         activeQueue = tracks
         queueOriginsMap.clear()
         val targetTrack = tracks[safeIndex]
+        lastTransitionedTrack = targetTrack
         resetListeningTracker(targetTrack.id)
 
         scope.launch {
@@ -554,6 +635,38 @@ class PlaybackController(
 
     private fun performTogglePlayPause(mc: MediaController) {
         fadeJob?.cancel()
+        recoveryJob?.cancel()
+
+        // 1. Recover cleanly from PlaybackException or STATE_IDLE (where ExoPlayer keeps
+        //    playWhenReady == true even though playback stopped!).
+        if (mc.playerError != null || mc.playbackState == Player.STATE_IDLE) {
+            val current = findCurrentTrack(mc) ?: _state.value.currentTrack
+            if (current != null && mc.mediaItemCount > 0) {
+                consecutiveErrorRetries = 0
+                val resumePos = maxOf(mc.currentPosition.coerceAtLeast(0L), lastValidPositionMs)
+                scope.launch {
+                    recoverTrackPlayback(
+                        mc = mc,
+                        track = current,
+                        resumePositionMs = resumePos,
+                        evictCache = true
+                    )
+                }
+                return
+            }
+        }
+
+        // 2. Restart from 0 if the current track reached STATE_ENDED.
+        if (mc.playbackState == Player.STATE_ENDED && mc.mediaItemCount > 0) {
+            val idx = mc.currentMediaItemIndex.coerceIn(0, mc.mediaItemCount - 1)
+            mc.seekTo(idx, 0L)
+            mc.volume = 0.05f
+            mc.play()
+            rampVolume(from = 0.05f, to = baseLinearVolume, durationMs = 190L)
+            return
+        }
+
+        // 3. Normal playing / buffering -> pause; paused -> play
         if (mc.playWhenReady || mc.isPlaying) {
             if (mc.isPlaying) {
                 fadeJob = scope.launch {
@@ -574,13 +687,146 @@ class PlaybackController(
                 flushCurrentTrackListenedDuration()
             }
         } else {
-            if (mc.playbackState == Player.STATE_IDLE && mc.mediaItemCount > 0) {
+            if (mc.mediaItemCount == 0 && activeQueue.isNotEmpty()) {
+                val safeIdx = _state.value.currentIndex.coerceIn(0, activeQueue.lastIndex)
+                mc.setMediaItems(activeQueue.map { it.toMediaItem() }, safeIdx, lastValidPositionMs)
                 mc.prepare()
             }
             mc.volume = 0.05f
             mc.play()
             rampVolume(from = 0.05f, to = baseLinearVolume, durationMs = 190L)
         }
+    }
+
+    /**
+     * Public one-tap recovery entry point (e.g., from error banner "重试" button).
+     */
+    fun retryCurrentPlayback() {
+        withConnectedController { mc ->
+            val current = findCurrentTrack(mc) ?: _state.value.currentTrack ?: return@withConnectedController
+            consecutiveErrorRetries = 0
+            val resumePos = maxOf(mc.currentPosition.coerceAtLeast(0L), lastValidPositionMs)
+            scope.launch {
+                recoverTrackPlayback(
+                    mc = mc,
+                    track = current,
+                    resumePositionMs = resumePos,
+                    evictCache = true
+                )
+            }
+        }
+    }
+
+    /**
+     * Used by Quick Settings Tile ("恢复播放") to resume or toggle playback even from cold start.
+     */
+    fun toggleOrResumeFromTile(onDone: () -> Unit = {}) {
+        scope.launch {
+            try {
+                val mc = ensureController() ?: return@launch
+                if (mc.mediaItemCount == 0) {
+                    restoreSavedPlayback(mc)
+                }
+                if (mc.mediaItemCount > 0) {
+                    performTogglePlayPause(mc)
+                    syncFromPlayer(mc)
+                }
+            } finally {
+                onDone()
+            }
+        }
+    }
+
+    private suspend fun recoverTrackPlayback(
+        mc: MediaController,
+        track: Track,
+        resumePositionMs: Long,
+        evictCache: Boolean
+    ) {
+        _state.update { it.copy(isBuffering = true, isRecovering = true) }
+        val refreshedTrack = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            if (evictCache) {
+                audioCacheManager?.evictTrackCache(track.id, AudioCacheManager.buildCacheKey(track))
+            }
+            if (!offlineModeEnabled && track.sourceType != SourceType.LOCAL && !track.isDownloadedOffline) {
+                val freshUrl = runCatching { libraryRepository.resolveRefreshedStreamUrl(track) }.getOrNull()
+                if (!freshUrl.isNullOrBlank()) track.copy(streamUrl = freshUrl) else track
+            } else {
+                track
+            }
+        }
+
+        // Update queue snapshot if stream URL changed
+        if (refreshedTrack.streamUrl != track.streamUrl) {
+            activeQueue = activeQueue.map { if (it.id == refreshedTrack.id) refreshedTrack else it }
+            _state.update { s ->
+                s.copy(
+                    queue = activeQueue,
+                    currentTrack = if (s.currentTrack?.id == refreshedTrack.id) refreshedTrack else s.currentTrack
+                )
+            }
+        }
+
+        val curIdx = mc.currentMediaItemIndex.takeIf { it in 0 until mc.mediaItemCount }
+            ?: activeQueue.indexOfFirst { it.id == refreshedTrack.id }.coerceAtLeast(0)
+        val safePos = resumePositionMs.coerceAtLeast(0L)
+        val replaced = HeliumPlaybackService.replaceMediaItemDirectly(
+            index = curIdx,
+            expectedMediaId = refreshedTrack.id,
+            newItem = refreshedTrack.toMediaItem(),
+            preserveCurrentPosition = true,
+            explicitResumePosMs = safePos,
+            forcePrepareAndPlay = true
+        )
+        if (!replaced) {
+            runCatching {
+                if (curIdx in 0 until mc.mediaItemCount) {
+                    mc.replaceMediaItem(curIdx, refreshedTrack.toMediaItem())
+                    mc.seekTo(curIdx, safePos)
+                } else if (activeQueue.isNotEmpty()) {
+                    mc.setMediaItems(activeQueue.map { it.toMediaItem() }, curIdx.coerceIn(0, activeQueue.lastIndex), safePos)
+                }
+                mc.prepare()
+                mc.volume = baseLinearVolume
+                mc.play()
+            }
+        }
+        _state.update { it.copy(errorMessage = null) }
+    }
+
+    private fun isRecoverablePlaybackError(error: PlaybackException): Boolean {
+        return when (error.errorCode) {
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+            PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
+            PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_TIMEOUT,
+            PlaybackException.ERROR_CODE_UNSPECIFIED -> true
+            else -> true // Always try at least cache-eviction + URL refresh before giving up
+        }
+    }
+
+    private fun friendlyErrorSummary(error: PlaybackException): String {
+        return when (error.errorCode) {
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> "网络连接中断"
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "服务器响应超时"
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "服务器返回异常状态"
+            PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE -> "流式断点位置失效"
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED -> "音频解码异常"
+            else -> error.localizedMessage?.take(60) ?: error.errorCodeName
+        }
+    }
+
+    private fun isSameAlbum(a: Track?, b: Track?): Boolean {
+        if (a == null || b == null) return false
+        if (!a.albumId.isNullOrBlank() && a.albumId == b.albumId) return true
+        return a.album.isNotBlank() && a.album.equals(b.album, ignoreCase = true) &&
+            a.artist.equals(b.artist, ignoreCase = true)
     }
 
     fun skipNext() {
@@ -958,6 +1204,7 @@ class PlaybackController(
                     val now = System.currentTimeMillis()
                     val activeTrackId = _state.value.currentTrack?.id
                     if (activeTrackId != null && activeTrackId == lastListenedTrackId && mc.isPlaying) {
+                        if (pos > 0L) lastValidPositionMs = pos
                         if (lastProgressSampleWallMs > 0L) {
                             val delta = (now - lastProgressSampleWallMs).coerceIn(0L, 1000L)
                             currentTrackListenedMs += delta
@@ -1021,6 +1268,17 @@ class PlaybackController(
         if (crossfadeDurationSec <= 0 || !mc.isPlaying || durationMs <= 12_000L) return
         if (fadeJob?.isActive == true) return
         if (!mc.hasNextMediaItem() && mc.repeatMode == Player.REPEAT_MODE_OFF) return
+        if (crossfadeSkipSameAlbum && mc.repeatMode != Player.REPEAT_MODE_ONE) {
+            val curIdx = mc.currentMediaItemIndex
+            val curTrack = activeQueue.getOrNull(curIdx)
+            val nextTrack = activeQueue.getOrNull(curIdx + 1)
+            if (isSameAlbum(curTrack, nextTrack)) {
+                if (kotlin.math.abs(mc.volume - baseLinearVolume) > 0.05f) {
+                    mc.volume = baseLinearVolume
+                }
+                return
+            }
+        }
         val fadeWindowMs = crossfadeDurationSec * 1000L
         val remainingMs = durationMs - positionMs
         if (remainingMs in 100L..fadeWindowMs) {
@@ -1243,8 +1501,8 @@ class PlaybackController(
             resetListeningTracker(track.id)
         }
 
-        // Record local listening history once actually listened past 15s or 40% of duration
-        val historyThreshold = minOf((durationMs * 2L) / 5L, 15_000L).coerceAtLeast(4_000L)
+        // Record local listening history once listened past half the track or 4 minutes (Scrobble threshold)
+        val historyThreshold = minOf(durationMs / 2L, 240_000L).coerceAtLeast(10_000L)
         if (recordedHistoryTrackId != track.id && currentTrackListenedMs >= historyThreshold) {
             recordedHistoryTrackId = track.id
             cacheDao?.let { dao ->
@@ -1314,6 +1572,11 @@ class PlaybackController(
         val index = player.currentMediaItemIndex
         val currentTrack = findCurrentTrack(player)
         val dur = player.duration.takeIf { it > 0L } ?: currentTrack?.durationMs ?: 0L
+        if (player.isPlaying) {
+            consecutiveErrorRetries = 0
+            val pos = player.currentPosition.coerceAtLeast(0L)
+            if (pos > 0L) lastValidPositionMs = pos
+        }
         _state.update { state ->
             state.copy(
                 currentTrack = currentTrack,
@@ -1322,6 +1585,8 @@ class PlaybackController(
                 currentIndex = index,
                 isPlaying = player.isPlaying,
                 isBuffering = player.playbackState == Player.STATE_BUFFERING && player.playWhenReady,
+                isRecovering = if (player.isPlaying) false else state.isRecovering,
+                errorMessage = if (player.isPlaying) null else state.errorMessage,
                 positionMs = player.currentPosition.coerceAtLeast(0L),
                 durationMs = dur,
                 shuffleEnabled = player.shuffleModeEnabled,
@@ -1664,12 +1929,13 @@ class PlaybackController(
         return MediaItem.Builder()
             .setMediaId(id)
             .setUri(effectivePlaybackUri)
-            .setCustomCacheKey(id)
+            .setCustomCacheKey(AudioCacheManager.buildCacheKey(this))
             .setMediaMetadata(metadataBuilder.build())
             .build()
     }
 
     companion object {
         private const val LONG_AUDIO_THRESHOLD_MS = 15L * 60_000L // 15 minutes
+        private const val MAX_AUTO_RECOVERY_RETRIES = 3
     }
 }

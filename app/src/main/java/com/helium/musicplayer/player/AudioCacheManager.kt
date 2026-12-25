@@ -96,6 +96,49 @@ class AudioCacheManager(
     companion object {
         private const val PREFS_NAME = "helium_audio_cache_prefs"
         private const val KEY_LIMIT_MB = "stream_cache_limit_mb"
+
+        private fun queryParam(uriStr: String, key: String): String? {
+            val query = uriStr.substringAfter('?', "").substringBefore('#')
+            if (query.isEmpty()) return null
+            for (pair in query.split('&')) {
+                val eq = pair.indexOf('=')
+                if (eq > 0 && pair.substring(0, eq) == key) {
+                    return pair.substring(eq + 1)
+                }
+            }
+            return null
+        }
+
+        /**
+         * Builds a format-and-bitrate-scoped cache key so Wi-Fi lossless (raw) and Cellular
+         * transcoded streams for the same track never collide inside SimpleCache.
+         */
+        fun buildCacheKey(track: Track): String {
+            if (track.sourceType == SourceType.LOCAL || track.isDownloadedOffline) {
+                return track.id
+            }
+            val uriStr = track.effectivePlaybackUri
+            val maxBr = queryParam(uriStr, "maxBitRate")
+                ?: queryParam(uriStr, "audioBitRate")
+                ?: "0"
+            val fmt = queryParam(uriStr, "format")
+                ?: queryParam(uriStr, "container")
+                ?: "raw"
+            return "${track.id}:${fmt.lowercase()}:$maxBr"
+        }
+
+        /**
+         * Returns true when the stream URL requests on-the-fly server transcoding, which often
+         * lacks Content-Length or HTTP Range support and breaks partial byte-range prefetches.
+         */
+        fun isTranscodedStream(uriStr: String): Boolean {
+            if (uriStr.isBlank()) return false
+            val maxBr = queryParam(uriStr, "maxBitRate")?.toIntOrNull()
+                ?: queryParam(uriStr, "audioBitRate")?.toIntOrNull()
+                ?: 0
+            val fmt = queryParam(uriStr, "format")?.lowercase().orEmpty()
+            return maxBr > 0 || (fmt.isNotBlank() && fmt != "raw")
+        }
     }
 
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -133,13 +176,61 @@ class AudioCacheManager(
     fun isTrackCached(trackId: String): Boolean {
         val active = cache ?: getOrCreateCache()
         return runCatching {
-            active.getCachedBytes(trackId, 0L, 128L * 1024L) >= 64L * 1024L
+            val prefix = "$trackId:"
+            active.keys.any { key ->
+                (key == trackId || key.startsWith(prefix)) &&
+                    active.getCachedBytes(key, 0L, 128L * 1024L) >= 64L * 1024L
+            }
         }.getOrDefault(false)
     }
 
     /**
-     * Silently pre-fetches the beginning (default 2.5 MB) of the upcoming remote track into SimpleCache
-     * under the exact same customCacheKey (`track.id`) used by ExoPlayer, plus pre-warms its cover art.
+     * Returns the set of Track IDs that currently have at least 64 KB cached on disk.
+     */
+    fun getCachedTrackIds(): Set<String> {
+        val active = cache ?: getOrCreateCache()
+        return runCatching {
+            val result = HashSet<String>()
+            for (key in active.keys.toList()) {
+                if (active.getCachedBytes(key, 0L, 128L * 1024L) >= 64L * 1024L) {
+                    // Key format is either legacy "<trackId>" or "<trackId>:<fmt>:<br>"
+                    val parts = key.split(':')
+                    val trackId = if (parts.size >= 4) {
+                        parts.dropLast(2).joinToString(":")
+                    } else if (parts.size == 3 && parts[2].all { it.isDigit() }) {
+                        parts[0]
+                    } else {
+                        key
+                    }
+                    result.add(trackId)
+                }
+            }
+            result
+        }.getOrDefault(emptySet())
+    }
+
+    /**
+     * Removes any cached spans associated with [trackId] (both legacy and format-scoped keys),
+     * used to self-heal mid-song stalls caused by truncated/corrupted cache spans.
+     */
+    @Synchronized
+    fun evictTrackCache(trackId: String, explicitKey: String? = null) {
+        val active = cache ?: return
+        runCatching {
+            val prefix = "$trackId:"
+            val keysToRemove = active.keys.toList().filter { key ->
+                key == trackId || key == explicitKey || key.startsWith(prefix)
+            }
+            keysToRemove.forEach { key ->
+                runCatching { active.removeResource(key) }
+            }
+        }
+    }
+
+    /**
+     * Silently pre-fetches upcoming raw remote track into SimpleCache under the exact same
+     * format-scoped customCacheKey used by ExoPlayer, plus pre-warms its cover art.
+     * Skips partial prefetch for server-transcoded streams to prevent Range mismatch stalls.
      */
     suspend fun prefetchTrack(
         track: Track,
@@ -165,17 +256,21 @@ class AudioCacheManager(
         if (track.sourceType == SourceType.LOCAL || track.isDownloadedOffline) return@withContext
         val uriStr = track.effectivePlaybackUri
         if (uriStr.isBlank()) return@withContext
-        if (!inFlightPrefetches.add(track.id)) return@withContext
+        // Do NOT partially prefetch transcoded streams — servers often reject Range requests
+        // past the prefetched byte offset, causing playback to stall halfway through the song.
+        if (isTranscodedStream(uriStr)) return@withContext
+        val cacheKey = buildCacheKey(track)
+        if (!inFlightPrefetches.add(cacheKey)) return@withContext
 
         try {
             val simpleCache = getOrCreateCache()
             val alreadyCached = runCatching {
-                simpleCache.getCachedBytes(track.id, 0L, prefetchBytes)
+                simpleCache.getCachedBytes(cacheKey, 0L, prefetchBytes)
             }.getOrDefault(0L)
             if (alreadyCached >= prefetchBytes / 2L) return@withContext
 
             val okHttpFactory = OkHttpDataSource.Factory(httpClient)
-                .setUserAgent("HeliumMusicPlayer/0.5.0")
+                .setUserAgent("HeliumMusicPlayer/0.9.2")
             val upstreamFactory = DefaultDataSource.Factory(context.applicationContext, okHttpFactory)
             val cacheDataSource = CacheDataSource.Factory()
                 .setCache(simpleCache)
@@ -185,7 +280,7 @@ class AudioCacheManager(
 
             val dataSpec = DataSpec.Builder()
                 .setUri(Uri.parse(uriStr))
-                .setKey(track.id)
+                .setKey(cacheKey)
                 .setPosition(0L)
                 .setLength(prefetchBytes)
                 .build()
@@ -194,7 +289,7 @@ class AudioCacheManager(
                 CacheWriter(cacheDataSource, dataSpec, null, null).cache()
             }
         } finally {
-            inFlightPrefetches.remove(track.id)
+            inFlightPrefetches.remove(cacheKey)
         }
     }
 
