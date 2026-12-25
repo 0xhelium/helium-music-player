@@ -87,12 +87,15 @@ import com.helium.musicplayer.ui.screens.ArtistDetailScreen
 import com.helium.musicplayer.ui.screens.HomeScreen
 import com.helium.musicplayer.ui.screens.LibraryScreen
 import com.helium.musicplayer.ui.screens.NowPlayingScreen
+import com.helium.musicplayer.ui.screens.OfflineCenterScreen
 import com.helium.musicplayer.ui.screens.PlaylistDetailScreen
 import com.helium.musicplayer.ui.screens.PlaylistsTabScreen
 import com.helium.musicplayer.ui.screens.SearchScreen
 import com.helium.musicplayer.ui.screens.ServerEditorScreen
 import com.helium.musicplayer.ui.screens.SettingsScreen
 import com.helium.musicplayer.ui.theme.HeliumTheme
+import com.helium.musicplayer.ui.theme.MotionTokens
+import com.helium.musicplayer.ui.theme.rememberReducedMotionEnabled
 import com.moriafly.salt.ui.SaltTheme
 import com.moriafly.salt.ui.Text
 import com.moriafly.salt.ui.UnstableSaltUiApi
@@ -108,6 +111,7 @@ private enum class MainTab(val label: String, val icon: ImageVector) {
 private sealed interface SubRoute {
     data object Search : SubRoute
     data object Settings : SubRoute
+    data object OfflineCenter : SubRoute
     data class AlbumDetail(val album: com.helium.musicplayer.core.model.Album) : SubRoute
     data class ArtistDetail(val artist: com.helium.musicplayer.core.model.Artist) : SubRoute
     data class PlaylistDetail(val playlist: com.helium.musicplayer.core.model.Playlist) : SubRoute
@@ -129,6 +133,9 @@ fun HeliumApp(viewModel: HeliumViewModel) {
     val playlistDetail by viewModel.playlistDetail.collectAsStateWithLifecycle()
     val offlineTracks by viewModel.offlineTracks.collectAsStateWithLifecycle()
     val activeDownloads by viewModel.activeDownloads.collectAsStateWithLifecycle()
+    val downloadTasks by viewModel.downloadTasks.collectAsStateWithLifecycle()
+    val networkStatus by viewModel.networkStatus.collectAsStateWithLifecycle()
+    val reducedMotion = rememberReducedMotionEnabled()
     val streamCacheSizeBytes by viewModel.streamCacheSizeBytes.collectAsStateWithLifecycle()
     val coverCacheSizeBytes by viewModel.coverCacheSizeBytes.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
@@ -335,12 +342,15 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                 SubRoute.Search -> SearchScreen(
                                     state = searchState,
                                     searchHistory = preferences.searchHistory,
+                                    pinnedHistory = preferences.pinnedSearchHistory,
+                                    isOffline = preferences.offlineModeEnabled || !networkStatus.isOnline,
                                     artistAvatarMap = artistAvatarMap,
                                     currentTrackId = playbackState.currentTrack?.id,
                                     isPlaying = playbackState.isPlaying,
                                     activeDownloads = activeDownloads,
                                     onBack = { popRoute() },
                                     onQueryChange = { viewModel.updateSearchQuery(it) },
+                                    onTogglePinHistory = { viewModel.togglePinSearchQuery(it) },
                                     onRemoveHistory = { viewModel.removeSearchHistoryItem(it) },
                                     onClearHistory = { viewModel.clearSearchHistory() },
                                     onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
@@ -358,7 +368,28 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     onOpenArtist = { artist ->
                                         viewModel.openArtist(artist)
                                         pushRoute(SubRoute.ArtistDetail(artist))
+                                    },
+                                    onOpenPlaylist = { playlist ->
+                                        viewModel.openPlaylist(playlist)
+                                        pushRoute(SubRoute.PlaylistDetail(playlist))
                                     }
+                                )
+
+                                SubRoute.OfflineCenter -> OfflineCenterScreen(
+                                    offlineTracks = offlineTracks,
+                                    downloadTasks = downloadTasks,
+                                    libraryTracks = libraryState.tracks,
+                                    currentTrackId = playbackState.currentTrack?.id,
+                                    wifiOnlyEnabled = preferences.offlineWifiOnly,
+                                    onBack = { popRoute() },
+                                    onToggleWifiOnly = { viewModel.setOfflineWifiOnly(it) },
+                                    onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
+                                    onDeleteOffline = { viewModel.deleteOfflineTrack(it) },
+                                    onClearAllOffline = { viewModel.clearAllOfflineDownloads() },
+                                    onPauseTask = { viewModel.pauseOfflineTask(it) },
+                                    onResumeOrRetryTask = { viewModel.resumeOrRetryOfflineTask(it) },
+                                    onRetryAllFailed = { viewModel.retryAllFailedOfflineTasks() },
+                                    onCancelTask = { viewModel.cancelOfflineTask(it) }
                                 )
 
                                 SubRoute.Settings -> SettingsScreen(
@@ -410,6 +441,10 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     onClearStreamCache = { viewModel.clearStreamCache() },
                                     onClearCoverCache = { viewModel.clearCoverCache() },
                                     onClearAllOffline = { viewModel.clearAllOfflineDownloads() },
+                                    onOpenOfflineCenter = { pushRoute(SubRoute.OfflineCenter) },
+                                    onToggleAutoCheckUpdates = { viewModel.setAutoCheckUpdates(it) },
+                                    networkStatusLabel = networkStatus.transport.label,
+                                    activeOfflineTaskCount = downloadTasks.size,
                                     onSaveDeepSeekConfig = { apiKey, baseUrl, model, limit ->
                                         viewModel.updateDeepSeekConfig(apiKey, baseUrl, model, limit)
                                     },
@@ -695,20 +730,32 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                 }
             }
 
-            // Full-screen Now Playing overlay with smooth gesture-aware exit (no double-animation on swipe-down)
+            // Full-screen Now Playing overlay with continuous expansion and reduced-motion compliance
             AnimatedVisibility(
                 visible = showNowPlaying,
-                enter = slideInVertically(
-                    animationSpec = tween(260, easing = FastOutSlowInEasing),
-                    initialOffsetY = { it }
-                ),
+                enter = if (reducedMotion) {
+                    fadeIn(tween(MotionTokens.FAST_MS))
+                } else {
+                    slideInVertically(
+                        animationSpec = tween(MotionTokens.PAGE_MS, easing = FastOutSlowInEasing),
+                        initialOffsetY = { (it * 0.22f).toInt() }
+                    ) + androidx.compose.animation.scaleIn(
+                        animationSpec = tween(MotionTokens.PAGE_MS, easing = FastOutSlowInEasing),
+                        initialScale = 0.94f
+                    ) + fadeIn(tween(MotionTokens.FAST_MS))
+                },
                 exit = if (dismissedNowPlayingByGesture) {
                     ExitTransition.None
+                } else if (reducedMotion) {
+                    fadeOut(tween(MotionTokens.FAST_MS))
                 } else {
                     slideOutVertically(
-                        animationSpec = tween(220, easing = FastOutSlowInEasing),
-                        targetOffsetY = { it }
-                    )
+                        animationSpec = tween(MotionTokens.PAGE_MS - 30, easing = FastOutSlowInEasing),
+                        targetOffsetY = { (it * 0.25f).toInt() }
+                    ) + androidx.compose.animation.scaleOut(
+                        animationSpec = tween(MotionTokens.PAGE_MS - 30, easing = FastOutSlowInEasing),
+                        targetScale = 0.94f
+                    ) + fadeOut(tween(MotionTokens.FAST_MS))
                 }
             ) {
                 NowPlayingScreen(
@@ -775,9 +822,15 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                     onSelectQueueIndex = { viewModel.playbackController.skipToQueueIndex(it) },
                     onMoveQueueItem = { from, to -> viewModel.playbackController.moveQueueItem(from, to) },
                     onRemoveQueueItem = { idx -> viewModel.playbackController.removeFromQueue(idx) },
+                    onRestoreQueueItem = { idx, track, origin ->
+                        viewModel.playbackController.insertTrackAt(idx, track, origin)
+                    },
+                    onClearUpcomingQueue = { viewModel.playbackController.clearUpcomingQueue() },
+                    onSaveQueueAsPlaylist = { tracks -> viewModel.saveQueueAsPlaylist(tracks) },
                     onClearQueue = { viewModel.playbackController.clearQueue() },
                     onSetSleepTimerMinutes = { mins -> viewModel.playbackController.setSleepTimerMinutes(mins) },
                     onSetSleepAfterCurrentTrack = { viewModel.playbackController.setSleepAfterCurrentTrack() },
+                    onSetSleepAfterTracks = { count -> viewModel.playbackController.setSleepAfterTracks(count) },
                     onCancelSleepTimer = { viewModel.playbackController.cancelSleepTimer() },
                     onSetEqualizerEnabled = { viewModel.playbackController.equalizerController.setEnabled(it) },
                     onSelectEqualizerPreset = { viewModel.playbackController.equalizerController.selectPreset(it) },

@@ -13,6 +13,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.helium.musicplayer.core.model.PlaybackUiState
+import com.helium.musicplayer.core.model.QueueItemOrigin
 import com.helium.musicplayer.core.model.RepeatMode
 import com.helium.musicplayer.core.model.ReplayGainMode
 import com.helium.musicplayer.core.model.SavedPlaybackSnapshot
@@ -83,6 +84,7 @@ class PlaybackController(
         }
     }
     private var activeQueue: List<Track> = emptyList()
+    private val queueOriginsMap = HashMap<String, QueueItemOrigin>()
     private var libraryCatalogSnapshot: List<Track> = emptyList()
     private var latestPreferences: com.helium.musicplayer.data.AppPreferences =
         com.helium.musicplayer.data.AppPreferences()
@@ -97,6 +99,7 @@ class PlaybackController(
     private var lastPushedBtLyric: String? = null
     private var lastVivoLyricsPushMs: Long = 0L
     private var stopAfterCurrentTrack: Boolean = false
+    private var stopAfterTracksRemaining: Int = 0
     private var restoredOnce: Boolean = false
 
     fun updateCatalogSnapshot(tracks: List<Track>) {
@@ -109,10 +112,30 @@ class PlaybackController(
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            if (stopAfterCurrentTrack && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
-                stopAfterCurrentTrack = false
-                controller?.pause()
-                _state.update { it.copy(sleepTimer = SleepTimerState()) }
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                if (stopAfterCurrentTrack) {
+                    stopAfterCurrentTrack = false
+                    stopAfterTracksRemaining = 0
+                    controller?.pause()
+                    _state.update { it.copy(sleepTimer = SleepTimerState()) }
+                } else if (stopAfterTracksRemaining > 0) {
+                    stopAfterTracksRemaining--
+                    if (stopAfterTracksRemaining <= 0) {
+                        controller?.pause()
+                        _state.update { it.copy(sleepTimer = SleepTimerState()) }
+                    } else {
+                        _state.update {
+                            it.copy(
+                                sleepTimer = SleepTimerState(
+                                    active = true,
+                                    stopAfterCurrentTrack = false,
+                                    stopAfterTracksRemaining = stopAfterTracksRemaining,
+                                    remainingMs = 0L
+                                )
+                            )
+                        }
+                    }
+                }
             }
             val current = findCurrentTrack(controller)
             if (current == null) {
@@ -277,6 +300,7 @@ class PlaybackController(
         coverEnrichJob?.cancel()
         translateJob?.cancel()
         activeQueue = tracks
+        queueOriginsMap.clear()
         val targetTrack = tracks[safeIndex]
         resetListeningTracker(targetTrack.id)
 
@@ -301,6 +325,7 @@ class PlaybackController(
                 it.copy(
                     currentTrack = targetTrack,
                     queue = tracks,
+                    queueOrigins = emptyMap(),
                     currentIndex = safeIndex,
                     lyricOffsetMs = 0L,
                     isTranslatingLyrics = false,
@@ -333,6 +358,7 @@ class PlaybackController(
         autoplayJob?.cancel()
         rematchJob?.cancel()
         activeQueue = tracks
+        queueOriginsMap.clear()
         val targetTrack = tracks[safeIndex]
         resetListeningTracker(targetTrack.id)
         scrobbledTrackId = null
@@ -369,6 +395,7 @@ class PlaybackController(
             val insertIndex = (mc.currentMediaItemIndex + 1).coerceIn(0, activeQueue.size)
             val updated = activeQueue.toMutableList().apply { addAll(insertIndex, tracks) }
             activeQueue = updated
+            tracks.forEach { queueOriginsMap[it.id] = QueueItemOrigin.PLAY_NEXT }
             mc.addMediaItems(insertIndex, tracks.map { it.toMediaItem() })
             syncFromPlayer(mc)
             schedulePersistSnapshot()
@@ -388,18 +415,50 @@ class PlaybackController(
         scope.launch {
             val mc = ensureController() ?: return@launch
             activeQueue = activeQueue + tracks
+            tracks.forEach { queueOriginsMap[it.id] = QueueItemOrigin.ADDED }
             mc.addMediaItems(tracks.map { it.toMediaItem() })
             syncFromPlayer(mc)
             schedulePersistSnapshot()
         }
     }
 
-    fun removeFromQueue(index: Int) {
-        val mc = controller ?: return
-        if (index !in activeQueue.indices) return
-        val updated = activeQueue.toMutableList().apply { removeAt(index) }
+    fun removeFromQueue(index: Int): Track? {
+        val mc = controller ?: return null
+        if (index !in activeQueue.indices) return null
+        val updated = activeQueue.toMutableList()
+        val removed = updated.removeAt(index)
         activeQueue = updated
         mc.removeMediaItem(index)
+        syncFromPlayer(mc)
+        schedulePersistSnapshot()
+        return removed
+    }
+
+    fun insertTrackAt(index: Int, track: Track, origin: QueueItemOrigin = QueueItemOrigin.USER_PLAY) {
+        scope.launch {
+            val mc = ensureController() ?: return@launch
+            val safeIndex = index.coerceIn(0, activeQueue.size)
+            val updated = activeQueue.toMutableList().apply { add(safeIndex, track) }
+            activeQueue = updated
+            if (origin != QueueItemOrigin.USER_PLAY) {
+                queueOriginsMap[track.id] = origin
+            }
+            mc.addMediaItem(safeIndex, track.toMediaItem())
+            syncFromPlayer(mc)
+            schedulePersistSnapshot()
+        }
+    }
+
+    fun clearUpcomingQueue() {
+        val mc = controller ?: return
+        val curIdx = mc.currentMediaItemIndex
+        if (curIdx !in activeQueue.indices || curIdx >= activeQueue.lastIndex) return
+        val keepCount = curIdx + 1
+        activeQueue = activeQueue.take(keepCount)
+        val removeCount = mc.mediaItemCount - keepCount
+        if (removeCount > 0) {
+            mc.removeMediaItems(keepCount, mc.mediaItemCount)
+        }
         syncFromPlayer(mc)
         schedulePersistSnapshot()
     }
@@ -426,6 +485,7 @@ class PlaybackController(
         autoplayJob?.cancel()
         rematchJob?.cancel()
         activeQueue = emptyList()
+        queueOriginsMap.clear()
         resetListeningTracker(null)
         loadedLyricsTrackId = null
         scrobbledTrackId = null
@@ -443,6 +503,7 @@ class PlaybackController(
             it.copy(
                 currentTrack = null,
                 queue = emptyList(),
+                queueOrigins = emptyMap(),
                 currentIndex = 0,
                 isPlaying = false,
                 isBuffering = false,
@@ -625,6 +686,7 @@ class PlaybackController(
     fun setSleepTimerMinutes(minutes: Int) {
         sleepTimerJob?.cancel()
         stopAfterCurrentTrack = false
+        stopAfterTracksRemaining = 0
         if (minutes <= 0) {
             _state.update { it.copy(sleepTimer = SleepTimerState()) }
             return
@@ -638,6 +700,7 @@ class PlaybackController(
                         sleepTimer = SleepTimerState(
                             active = remaining > 0L,
                             stopAfterCurrentTrack = false,
+                            stopAfterTracksRemaining = 0,
                             remainingMs = remaining
                         )
                     )
@@ -654,11 +717,30 @@ class PlaybackController(
     fun setSleepAfterCurrentTrack() {
         sleepTimerJob?.cancel()
         stopAfterCurrentTrack = true
+        stopAfterTracksRemaining = 0
         _state.update {
             it.copy(
                 sleepTimer = SleepTimerState(
                     active = true,
                     stopAfterCurrentTrack = true,
+                    stopAfterTracksRemaining = 0,
+                    remainingMs = 0L
+                )
+            )
+        }
+    }
+
+    fun setSleepAfterTracks(trackCount: Int) {
+        val count = trackCount.coerceAtLeast(1)
+        sleepTimerJob?.cancel()
+        stopAfterCurrentTrack = false
+        stopAfterTracksRemaining = count
+        _state.update {
+            it.copy(
+                sleepTimer = SleepTimerState(
+                    active = true,
+                    stopAfterCurrentTrack = false,
+                    stopAfterTracksRemaining = count,
                     remainingMs = 0L
                 )
             )
@@ -668,7 +750,49 @@ class PlaybackController(
     fun cancelSleepTimer() {
         sleepTimerJob?.cancel()
         stopAfterCurrentTrack = false
+        stopAfterTracksRemaining = 0
         _state.update { it.copy(sleepTimer = SleepTimerState()) }
+    }
+
+    /**
+     * Re-resolves stream URLs for upcoming (and paused current) remote non-downloaded queue items
+     * when Wi-Fi / Cellular or LAN / WAN network state changes.
+     */
+    fun refreshStreamUrls(resolveNewUrl: suspend (Track) -> String?) {
+        scope.launch {
+            val snapshot = activeQueue
+            if (snapshot.isEmpty()) return@launch
+            val updates = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                val map = HashMap<String, String>()
+                snapshot.forEach { t ->
+                    if (t.sourceType != SourceType.LOCAL && !t.isDownloadedOffline) {
+                        val fresh = runCatching { resolveNewUrl(t) }.getOrNull()
+                        if (!fresh.isNullOrBlank() && fresh != t.streamUrl) {
+                            map[t.id] = fresh
+                        }
+                    }
+                }
+                map
+            }
+            if (updates.isEmpty()) return@launch
+            activeQueue = activeQueue.map { t ->
+                val fresh = updates[t.id]
+                if (fresh != null) t.copy(streamUrl = fresh) else t
+            }
+            _state.update { state ->
+                state.copy(
+                    queue = activeQueue,
+                    currentTrack = state.currentTrack?.let { cur ->
+                        val fresh = updates[cur.id]
+                        if (fresh != null) cur.copy(streamUrl = fresh) else cur
+                    }
+                )
+            }
+            val mc = controller ?: return@launch
+            activeQueue.filter { it.id in updates }.forEach { updatedTrack ->
+                replaceTrackUriInPlayer(mc, updatedTrack, offlineDeleted = false)
+            }
+        }
     }
 
     fun updateTrackStarred(trackId: String, starred: Boolean) {
@@ -977,6 +1101,7 @@ class PlaybackController(
                 val deduped = similar.filterNot { it.id in currentIds }
                 if (deduped.isNotEmpty()) {
                     activeQueue = activeQueue + deduped
+                    deduped.forEach { queueOriginsMap[it.id] = QueueItemOrigin.AUTOPLAY }
                     mc.addMediaItems(deduped.map { it.toMediaItem() })
                     syncFromPlayer(mc)
                     schedulePersistSnapshot()
@@ -1206,6 +1331,7 @@ class PlaybackController(
             state.copy(
                 currentTrack = currentTrack,
                 queue = activeQueue,
+                queueOrigins = queueOriginsMap.toMap(),
                 currentIndex = index,
                 isPlaying = player.isPlaying,
                 isBuffering = player.playbackState == Player.STATE_BUFFERING && player.playWhenReady,

@@ -352,10 +352,11 @@ class LocalMusicSource(
             val path = track.localFilePath ?: return@runCatching null
             if (path.startsWith("content://")) return@runCatching null
             val audioFile = File(path)
-            // 1. Prefer sidecar .lrc file
+            // 1. Prefer sidecar .lrc file (with automatic UTF-8 BOM / GB18030 / GBK detection)
             val lrcFile = File(audioFile.parentFile, "${audioFile.nameWithoutExtension}.lrc")
             if (lrcFile.exists() && lrcFile.canRead()) {
-                LrcParser.parse(lrcFile.readText())?.let { return@runCatching it }
+                val decoded = LrcParser.decodeBytes(lrcFile.readBytes())
+                LrcParser.parse(decoded)?.let { return@runCatching it }
             }
             // 2. Fallback to embedded FLAC Vorbis Comment or ID3v2 USLT lyrics
             val embedded = EmbeddedLyricsReader.readEmbeddedLyrics(audioFile)

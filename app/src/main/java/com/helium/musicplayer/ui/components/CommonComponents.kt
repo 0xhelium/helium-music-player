@@ -1181,3 +1181,161 @@ fun formatFileSize(bytes: Long): String {
         else -> "$bytes B"
     }
 }
+
+enum class UnifiedStateKind {
+    EMPTY,
+    ERROR,
+    OFFLINE
+}
+
+@Composable
+fun TrackListSkeleton(
+    count: Int = 8,
+    modifier: Modifier = Modifier
+) {
+    val reducedMotion = com.helium.musicplayer.ui.theme.rememberReducedMotionEnabled()
+    val alpha = if (reducedMotion) {
+        0.14f
+    } else {
+        val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "skeletonPulse")
+        transition.animateFloat(
+            initialValue = 0.08f,
+            targetValue = 0.20f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = tween(durationMillis = 850),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+            ),
+            label = "skeletonAlpha"
+        ).value
+    }
+    val boneColor = SaltTheme.colors.subText.copy(alpha = alpha)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        repeat(count) { idx ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(boneColor)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(if (idx % 2 == 0) 0.68f else 0.54f)
+                            .height(14.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(boneColor)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(if (idx % 3 == 0) 0.44f else 0.36f)
+                            .height(11.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(boneColor)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun UnifiedStateView(
+    kind: UnifiedStateKind,
+    title: String,
+    subtitle: String? = null,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val icon = when (kind) {
+        UnifiedStateKind.EMPTY -> Icons.Rounded.MusicNote
+        UnifiedStateKind.ERROR -> Icons.Rounded.Cloud
+        UnifiedStateKind.OFFLINE -> Icons.Rounded.OfflinePin
+    }
+    val iconTint = when (kind) {
+        UnifiedStateKind.EMPTY -> SaltTheme.colors.subText
+        UnifiedStateKind.ERROR -> Color(0xFFE53935)
+        UnifiedStateKind.OFFLINE -> SaltTheme.colors.highlight
+    }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 28.dp, vertical = 36.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(54.dp)
+                .clip(CircleShape)
+                .background(iconTint.copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(26.dp)
+            )
+        }
+        Text(
+            text = title,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = SaltTheme.colors.text
+        )
+        if (!subtitle.isNullOrBlank()) {
+            Text(
+                text = subtitle,
+                style = SaltTheme.textStyles.sub,
+                color = SaltTheme.colors.subText,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+        }
+        if (!actionLabel.isNullOrBlank() && onAction != null) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Button(
+                onClick = onAction,
+                text = actionLabel,
+                type = if (kind == UnifiedStateKind.ERROR) ButtonType.Highlight else ButtonType.Sub
+            )
+        }
+    }
+}
+
+fun buildHighlightedAnnotatedString(
+    text: String,
+    query: String,
+    highlightColor: Color
+): androidx.compose.ui.text.AnnotatedString {
+    val q = query.trim()
+    if (q.isEmpty()) return androidx.compose.ui.text.AnnotatedString(text)
+    val startIdx = text.indexOf(q, ignoreCase = true)
+    if (startIdx < 0) return androidx.compose.ui.text.AnnotatedString(text)
+    return androidx.compose.ui.text.buildAnnotatedString {
+        append(text.substring(0, startIdx))
+        pushStyle(
+            androidx.compose.ui.text.SpanStyle(
+                color = highlightColor,
+                fontWeight = FontWeight.Bold
+            )
+        )
+        append(text.substring(startIdx, startIdx + q.length))
+        pop()
+        append(text.substring(startIdx + q.length))
+    }
+}

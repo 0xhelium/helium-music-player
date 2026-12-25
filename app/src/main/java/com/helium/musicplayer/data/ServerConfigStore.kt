@@ -51,6 +51,9 @@ data class AppPreferences(
     val crossfadeDurationSec: Int = 0,
     val lyricAlignmentLeft: Boolean = false,
     val searchHistory: List<String> = emptyList(),
+    val pinnedSearchHistory: List<String> = emptyList(),
+    val autoCheckUpdates: Boolean = true,
+    val offlineWifiOnly: Boolean = false,
     // Public Metadata Enrichment settings
     val metadataEnrichEnabled: Boolean = true,
     val enrichCoversEnabled: Boolean = true,
@@ -110,6 +113,9 @@ class ServerConfigStore(private val context: Context) {
         val CROSSFADE_DURATION_SEC = intPreferencesKey("crossfade_duration_sec")
         val LYRIC_ALIGNMENT_LEFT = booleanPreferencesKey("lyric_alignment_left")
         val SEARCH_HISTORY_JSON = stringPreferencesKey("search_history_json")
+        val PINNED_SEARCH_HISTORY_JSON = stringPreferencesKey("pinned_search_history_json")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val OFFLINE_WIFI_ONLY = booleanPreferencesKey("offline_wifi_only")
 
         val METADATA_ENRICH_ENABLED = booleanPreferencesKey("metadata_enrich_enabled")
         val ENRICH_COVERS_ENABLED = booleanPreferencesKey("enrich_covers_enabled")
@@ -150,6 +156,7 @@ class ServerConfigStore(private val context: Context) {
             runCatching { LocalScanMode.valueOf(it) }.getOrNull()
         } ?: LocalScanMode.ALL
         val searchHistory = decodeStringList(prefs[Keys.SEARCH_HISTORY_JSON])
+        val pinnedSearchHistory = decodeStringList(prefs[Keys.PINNED_SEARCH_HISTORY_JSON])
         val includedFolders = decodeStringList(prefs[Keys.LOCAL_INCLUDED_FOLDERS_JSON])
         val excludedFolders = decodeStringList(prefs[Keys.LOCAL_EXCLUDED_FOLDERS_JSON])
         val rawFilter = prefs[Keys.SOURCE_FILTER] ?: AppPreferences.SOURCE_FILTER_ALL
@@ -185,6 +192,9 @@ class ServerConfigStore(private val context: Context) {
             crossfadeDurationSec = (prefs[Keys.CROSSFADE_DURATION_SEC] ?: 0).coerceIn(0, 8),
             lyricAlignmentLeft = prefs[Keys.LYRIC_ALIGNMENT_LEFT] ?: false,
             searchHistory = searchHistory,
+            pinnedSearchHistory = pinnedSearchHistory,
+            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+            offlineWifiOnly = prefs[Keys.OFFLINE_WIFI_ONLY] ?: false,
             metadataEnrichEnabled = prefs[Keys.METADATA_ENRICH_ENABLED] ?: true,
             enrichCoversEnabled = prefs[Keys.ENRICH_COVERS_ENABLED] ?: true,
             enrichLyricsEnabled = prefs[Keys.ENRICH_LYRICS_ENABLED] ?: true,
@@ -284,6 +294,28 @@ class ServerConfigStore(private val context: Context) {
 
     suspend fun setLyricAlignmentLeft(leftAligned: Boolean) {
         context.heliumDataStore.edit { it[Keys.LYRIC_ALIGNMENT_LEFT] = leftAligned }
+    }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        context.heliumDataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
+    }
+
+    suspend fun setOfflineWifiOnly(enabled: Boolean) {
+        context.heliumDataStore.edit { it[Keys.OFFLINE_WIFI_ONLY] = enabled }
+    }
+
+    suspend fun togglePinSearchQuery(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+        context.heliumDataStore.edit { prefs ->
+            val current = decodeStringList(prefs[Keys.PINNED_SEARCH_HISTORY_JSON])
+            val updated = if (current.any { it.equals(trimmed, ignoreCase = true) }) {
+                current.filterNot { it.equals(trimmed, ignoreCase = true) }
+            } else {
+                (listOf(trimmed) + current).take(8)
+            }
+            prefs[Keys.PINNED_SEARCH_HISTORY_JSON] = json.encodeToString(updated)
+        }
     }
 
     suspend fun updateMetadataEnrichConfig(

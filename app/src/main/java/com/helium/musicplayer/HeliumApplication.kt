@@ -41,7 +41,8 @@ class AppContainer(context: Context) {
     val offlineDownloadManager: OfflineDownloadManager = OfflineDownloadManager(
         context = appContext,
         httpClient = httpClient,
-        cacheDao = database.libraryCacheDao()
+        cacheDao = database.libraryCacheDao(),
+        networkMonitor = networkMonitor
     )
 
     val localMusicSource: LocalMusicSource = LocalMusicSource(

@@ -260,6 +260,10 @@ class NavidromeMusicSource(
         api.deletePlaylist(playlistId)
     }
 
+    override suspend fun resolveStreamUrl(track: Track): String? = runCatching {
+        api.buildRefreshedStreamUrl(track.remoteId)
+    }.getOrNull()
+
     private fun SongDto.toTrack(): Track {
         val coverKey = coverArt ?: albumId ?: id
         return Track(

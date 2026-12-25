@@ -242,8 +242,8 @@ class WebDavMusicSource(
             if (config.username.isNotBlank()) {
                 reqBuilder.header("Authorization", Credentials.basic(config.username, config.password))
             }
-            val raw = httpClient.newCall(reqBuilder.build()).awaitBody()
-            LrcParser.parse(raw)
+            val rawBytes = httpClient.newCall(reqBuilder.build()).awaitBytes()
+            LrcParser.parse(LrcParser.decodeBytes(rawBytes))
         }
     }
 
@@ -369,6 +369,25 @@ class WebDavMusicSource(
         }
         val body = httpClient.newCall(reqBuilder.build()).awaitBody()
         return WebDavXmlParser.parsePropfind(body)
+    }
+
+    private suspend fun Call.awaitBytes(): ByteArray = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { cancel() }
+        enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use { resp ->
+                    if (!resp.isSuccessful && resp.code != 207) {
+                        cont.resumeWithException(IOException("WebDAV HTTP ${resp.code}: ${resp.message}"))
+                        return
+                    }
+                    cont.resume(resp.body?.bytes() ?: ByteArray(0))
+                }
+            }
+        })
     }
 
     private suspend fun Call.awaitBody(): String = suspendCancellableCoroutine { cont ->

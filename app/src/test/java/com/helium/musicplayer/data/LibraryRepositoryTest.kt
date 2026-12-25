@@ -158,4 +158,40 @@ class LibraryRepositoryTest {
         assertEquals(1000, page.nextOffsetsBySource["ok"])
         assertEquals(500, page.nextOffsetsBySource["fail"])
     }
+
+    @Test
+    fun `searchLocalInstant matches tracks and playlists by Pinyin initials without network`() = runTest {
+        val repo = LibraryRepository(
+            localSource = FakeMusicSource("local", SourceType.LOCAL, "本地音乐", emptyList()),
+            httpClient = OkHttpClient()
+        )
+        val track = Track(
+            id = "local:tfz",
+            sourceId = "local",
+            sourceType = SourceType.LOCAL,
+            sourceName = "本地音乐",
+            remoteId = "tfz",
+            title = "小幸运",
+            artist = "田馥甄",
+            album = "我的少女时代",
+            streamUrl = "content://local/tfz"
+        )
+        val playlist = Playlist(
+            id = "nd:pl1",
+            sourceId = "nd",
+            sourceType = SourceType.NAVIDROME,
+            sourceName = "NAS",
+            remoteId = "pl1",
+            name = "深夜微醺精选",
+            songCount = 20
+        )
+
+        val trackRes = repo.searchLocalInstant("tfz", inMemoryTracks = listOf(track), inMemoryPlaylists = listOf(playlist))
+        assertEquals(1, trackRes.tracks.size)
+        assertEquals("小幸运", trackRes.tracks[0].title)
+
+        val plRes = repo.searchLocalInstant("sywx", inMemoryTracks = listOf(track), inMemoryPlaylists = listOf(playlist))
+        assertEquals(1, plRes.playlists.size)
+        assertEquals("深夜微醺精选", plRes.playlists[0].name)
+    }
 }

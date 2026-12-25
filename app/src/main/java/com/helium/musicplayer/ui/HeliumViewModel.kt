@@ -202,6 +202,12 @@ class HeliumViewModel(
     private val _searchState = MutableStateFlow(SearchUiState())
     val searchState: StateFlow<SearchUiState> = _searchState.asStateFlow()
 
+    val downloadTasks: StateFlow<Map<String, com.helium.musicplayer.data.OfflineDownloadTask>> =
+        offlineDownloadManager.downloadTasks
+
+    val networkStatus: StateFlow<com.helium.musicplayer.data.NetworkStatus> =
+        networkMonitor.networkStatusFlow
+
     private val _albumDetail = MutableStateFlow(AlbumDetailUiState())
     val albumDetail: StateFlow<AlbumDetailUiState> = _albumDetail.asStateFlow()
 
@@ -281,7 +287,19 @@ class HeliumViewModel(
     init {
         playbackController.connect()
         refreshCacheSize()
-        checkForUpdates(manual = false)
+        // Respect user's autoCheckUpdates toggle on startup and sync Wi-Fi-only offline flag
+        viewModelScope.launch {
+            var checkedOnce = false
+            configStore.preferencesFlow.collect { prefs ->
+                offlineDownloadManager.wifiOnlyEnabled = prefs.offlineWifiOnly
+                if (!checkedOnce) {
+                    checkedOnce = true
+                    if (prefs.autoCheckUpdates) {
+                        checkForUpdates(manual = false)
+                    }
+                }
+            }
+        }
         viewModelScope.launch {
             configStore.preferencesFlow
                 .distinctUntilChangedBy { it.streamCacheLimitMb }
@@ -289,6 +307,20 @@ class HeliumViewModel(
                     audioCacheManager.updateCacheLimitMb(prefs.streamCacheLimitMb)
                     refreshCacheSize()
                 }
+        }
+        // Automatically refresh remote queue stream URLs when network switches (Wi-Fi <-> Cellular / LAN <-> WAN)
+        viewModelScope.launch {
+            var initialGen = networkMonitor.networkStatusFlow.value.generation
+            networkMonitor.networkStatusFlow.collect { status ->
+                if (status.generation != initialGen) {
+                    initialGen = status.generation
+                    if (status.isOnline) {
+                        playbackController.refreshStreamUrls { track ->
+                            libraryRepository.resolveRefreshedStreamUrl(track)
+                        }
+                    }
+                }
+            }
         }
         viewModelScope.launch {
             configStore.preferencesFlow
@@ -916,6 +948,82 @@ class HeliumViewModel(
         }
     }
 
+    fun pauseOfflineTask(trackId: String) {
+        offlineDownloadManager.pauseDownload(trackId)
+    }
+
+    fun resumeOrRetryOfflineTask(trackId: String) {
+        offlineDownloadManager.resumeOrRetryDownload(trackId) {
+            viewModelScope.launch {
+                val map = offlineDownloadManager.getOfflinePathMap()
+                applyOfflinePathUpdate(trackId, map[trackId])
+            }
+        }
+    }
+
+    fun retryAllFailedOfflineTasks() {
+        offlineDownloadManager.retryAllFailedOrPaused {
+            viewModelScope.launch {
+                val map = offlineDownloadManager.getOfflinePathMap()
+                map.forEach { (id, path) -> applyOfflinePathUpdate(id, path) }
+                showBanner("离线下载任务已重试完成")
+            }
+        }
+    }
+
+    fun cancelOfflineTask(trackId: String) {
+        offlineDownloadManager.cancelDownload(trackId)
+    }
+
+    fun setOfflineWifiOnly(enabled: Boolean) {
+        offlineDownloadManager.wifiOnlyEnabled = enabled
+        viewModelScope.launch {
+            configStore.setOfflineWifiOnly(enabled)
+            showBanner(if (enabled) "已开启仅 Wi-Fi 离线下载" else "已允许移动网络离线下载")
+        }
+    }
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        viewModelScope.launch {
+            configStore.setAutoCheckUpdates(enabled)
+            showBanner(if (enabled) "已开启启动时自动检测更新" else "已关闭启动时自动检测更新")
+        }
+    }
+
+    fun togglePinSearchQuery(query: String) {
+        viewModelScope.launch { configStore.togglePinSearchQuery(query) }
+    }
+
+    fun saveQueueAsPlaylist(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        val writable = libraryRepository.getWritablePlaylistSources()
+        if (writable.isEmpty()) {
+            showBanner("当前没有支持写入在线歌单的远程音乐源（如 Navidrome）")
+            return
+        }
+        val targetSource = writable.first()
+        val remoteIds = tracks
+            .filter { it.sourceId == targetSource.sourceId }
+            .map { it.remoteId }
+            .distinct()
+        if (remoteIds.isEmpty()) {
+            showBanner("当前队列中没有属于「${targetSource.displayName}」的歌曲")
+            return
+        }
+        val dateLabel = java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault())
+            .format(java.util.Date())
+        val name = "队列歌单 $dateLabel"
+        viewModelScope.launch {
+            val res = libraryRepository.createPlaylist(targetSource.sourceId, name, remoteIds)
+            res.onSuccess {
+                showBanner("已将 ${remoteIds.size} 首队列曲目保存为「$name」")
+                refreshLibrary(clearLocalCache = false)
+            }.onFailure { err ->
+                showBanner("保存歌单失败：${err.message}")
+            }
+        }
+    }
+
     fun clearAllOfflineDownloads() {
         viewModelScope.launch {
             offlineDownloadManager.clearAllDownloads()
@@ -986,22 +1094,45 @@ class HeliumViewModel(
             return
         }
         searchJob = viewModelScope.launch {
-            delay(220L)
-            _searchState.update { it.copy(isSearching = true) }
             val prefs = preferences.value
             val lib = _libraryState.value
+            // 1. Immediately display local + in-memory + Pinyin matches with zero wait
+            val instant = libraryRepository.searchLocalInstant(
+                query = query,
+                inMemoryTracks = lib.tracks,
+                inMemoryAlbums = lib.albums,
+                inMemoryArtists = lib.artists,
+                inMemoryPlaylists = lib.playlists
+            )
+            val isOfflineNow = prefs.offlineModeEnabled || !networkMonitor.isOnline()
+            _searchState.update {
+                it.copy(
+                    result = instant,
+                    isSearching = !isOfflineNow
+                )
+            }
+            if (isOfflineNow) {
+                if (instant.tracks.isNotEmpty() || instant.albums.isNotEmpty() || instant.artists.isNotEmpty() || instant.playlists.isNotEmpty()) {
+                    configStore.recordSearchQuery(query)
+                }
+                return@launch
+            }
+
+            // 2. Debounce and merge remote server search results
+            delay(200L)
             val result = libraryRepository.search(
                 query = query,
                 servers = prefs.servers,
                 localEnabled = prefs.localEnabled,
                 sourceFilter = prefs.selectedSourceFilter,
-                offlineModeEnabled = prefs.offlineModeEnabled,
+                offlineModeEnabled = false,
                 inMemoryTracks = lib.tracks,
                 inMemoryAlbums = lib.albums,
-                inMemoryArtists = lib.artists
+                inMemoryArtists = lib.artists,
+                inMemoryPlaylists = lib.playlists
             )
             _searchState.update { it.copy(result = result, isSearching = false) }
-            if (result.tracks.isNotEmpty() || result.albums.isNotEmpty() || result.artists.isNotEmpty()) {
+            if (result.tracks.isNotEmpty() || result.albums.isNotEmpty() || result.artists.isNotEmpty() || result.playlists.isNotEmpty()) {
                 configStore.recordSearchQuery(query)
             }
         }

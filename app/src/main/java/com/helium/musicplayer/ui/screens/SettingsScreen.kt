@@ -142,6 +142,10 @@ fun SettingsScreen(
     onClearStreamCache: () -> Unit,
     onClearCoverCache: () -> Unit,
     onClearAllOffline: () -> Unit,
+    onOpenOfflineCenter: () -> Unit = {},
+    onToggleAutoCheckUpdates: (Boolean) -> Unit = {},
+    networkStatusLabel: String = "",
+    activeOfflineTaskCount: Int = 0,
     onSaveDeepSeekConfig: (apiKey: String, baseUrl: String, model: String, candidateLimit: Int) -> Unit,
     onTestDeepSeekConnection: suspend (apiKey: String, baseUrl: String, model: String) -> Result<String>,
     updateState: com.helium.musicplayer.ui.UpdateUiState,
@@ -212,7 +216,12 @@ fun SettingsScreen(
             showBackBtn = true
         )
 
-        ItemOuterTitle(text = "远程音乐源（Navidrome / Jellyfin / WebDAV / Google Drive）")
+        val sourcesTitle = if (networkStatusLabel.isNotBlank()) {
+            "远程音乐源 · $networkStatusLabel"
+        } else {
+            "远程音乐源（Navidrome / Jellyfin / WebDAV / Google Drive）"
+        }
+        ItemOuterTitle(text = sourcesTitle)
         RoundedColumn {
             if (preferences.servers.isEmpty()) {
                 Item(
@@ -764,11 +773,13 @@ fun SettingsScreen(
             )
             ItemDivider()
             Item(
-                onClick = onClearAllOffline,
-                text = "管理离线下载文件",
-                sub = "已离线保存 ${offlineTracks.size} 首歌曲 · 共 ${formatFileSize(offlineBytes)}（点击清空）",
-                iconPainter = rememberVectorPainter(Icons.Rounded.DownloadDone),
-                arrowType = ItemArrowType.None
+                onClick = onOpenOfflineCenter,
+                text = "离线下载中心",
+                sub = buildString {
+                    append("已离线保存 ${offlineTracks.size} 首歌曲 · 共 ${formatFileSize(offlineBytes)}")
+                    if (activeOfflineTaskCount > 0) append(" · 进行中/队列 $activeOfflineTaskCount 项")
+                },
+                iconPainter = rememberVectorPainter(Icons.Rounded.DownloadDone)
             )
         }
 
@@ -864,6 +875,13 @@ fun SettingsScreen(
 
         ItemOuterTitle(text = "关于 Helium Music")
         RoundedColumn {
+            ItemSwitcher(
+                state = preferences.autoCheckUpdates,
+                onChange = onToggleAutoCheckUpdates,
+                text = "启动时自动检测更新",
+                sub = "开启后应用启动时自动检查 GitHub Release 新版本，关闭后仅在手动点击时检查"
+            )
+            ItemDivider()
             Item(
                 onClick = onCheckForUpdates,
                 text = if (updateState.isChecking) "正在检查更新..." else "检查更新（GitHub Release）",

@@ -18,16 +18,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,12 +46,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.helium.musicplayer.core.model.Album
 import com.helium.musicplayer.core.model.Artist
+import com.helium.musicplayer.core.model.Playlist
 import com.helium.musicplayer.core.model.Track
 import com.helium.musicplayer.ui.SearchUiState
 import com.helium.musicplayer.ui.components.CoverArt
+import com.helium.musicplayer.ui.components.FilterPill
+import com.helium.musicplayer.ui.components.TrackListSkeleton
 import com.helium.musicplayer.ui.components.TrackRow
+import com.helium.musicplayer.ui.components.UnifiedStateKind
+import com.helium.musicplayer.ui.components.UnifiedStateView
+import com.helium.musicplayer.ui.components.buildHighlightedAnnotatedString
 import com.moriafly.salt.ui.ItemDivider
-import com.moriafly.salt.ui.ItemEdit
 import com.moriafly.salt.ui.ItemOuterTitle
 import com.moriafly.salt.ui.RoundedColumn
 import com.moriafly.salt.ui.SaltTheme
@@ -52,17 +64,34 @@ import com.moriafly.salt.ui.Text
 import com.moriafly.salt.ui.TitleBar
 import com.moriafly.salt.ui.UnstableSaltUiApi
 
+private enum class SearchTypeTab(val label: String) {
+    ALL("全部"),
+    TRACKS("歌曲"),
+    ALBUMS("专辑"),
+    ARTISTS("歌手"),
+    PLAYLISTS("歌单")
+}
+
+private enum class SearchFacetFilter(val label: String) {
+    ALL("全部"),
+    STARRED("仅收藏"),
+    OFFLINE("已离线")
+}
+
 @OptIn(UnstableSaltUiApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(
     state: SearchUiState,
     searchHistory: List<String> = emptyList(),
+    pinnedHistory: List<String> = emptyList(),
+    isOffline: Boolean = false,
     artistAvatarMap: Map<String, String> = emptyMap(),
     currentTrackId: String?,
     isPlaying: Boolean = false,
     activeDownloads: Map<String, Float>,
     onBack: () -> Unit = {},
     onQueryChange: (String) -> Unit,
+    onTogglePinHistory: (String) -> Unit = {},
     onRemoveHistory: (String) -> Unit = {},
     onClearHistory: () -> Unit = {},
     onPlayTracks: (List<Track>, Int) -> Unit,
@@ -75,10 +104,14 @@ fun SearchScreen(
     onToggleStar: (Track) -> Unit,
     onOpenAlbum: (Album) -> Unit,
     onOpenArtist: (Artist) -> Unit,
+    onOpenPlaylist: (Playlist) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val focusRequester = androidx.compose.runtime.remember { androidx.compose.ui.focus.FocusRequester() }
+    val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    var selectedType by remember { mutableStateOf(SearchTypeTab.ALL) }
+    var selectedFacet by remember { mutableStateOf(SearchFacetFilter.ALL) }
+    var selectedSourceName by remember { mutableStateOf<String?>(null) }
 
     androidx.compose.runtime.LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(90L)
@@ -88,6 +121,44 @@ fun SearchScreen(
         }
     }
 
+    val availableSources = remember(state.result) {
+        (state.result.tracks.map { it.sourceName } +
+            state.result.albums.map { it.sourceName } +
+            state.result.artists.map { it.sourceName } +
+            state.result.playlists.map { it.sourceName })
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
+
+    val filteredTracks = remember(state.result.tracks, selectedFacet, selectedSourceName) {
+        state.result.tracks.filter { t ->
+            val matchFacet = when (selectedFacet) {
+                SearchFacetFilter.ALL -> true
+                SearchFacetFilter.STARRED -> t.isStarred
+                SearchFacetFilter.OFFLINE -> t.isDownloadedOffline || t.sourceType == com.helium.musicplayer.core.model.SourceType.LOCAL
+            }
+            val matchSrc = selectedSourceName == null || t.sourceName == selectedSourceName
+            matchFacet && matchSrc
+        }
+    }
+    val filteredAlbums = remember(state.result.albums, selectedSourceName, selectedFacet) {
+        if (selectedFacet != SearchFacetFilter.ALL) emptyList()
+        else state.result.albums.filter { selectedSourceName == null || it.sourceName == selectedSourceName }
+    }
+    val filteredArtists = remember(state.result.artists, selectedSourceName, selectedFacet) {
+        if (selectedFacet != SearchFacetFilter.ALL) emptyList()
+        else state.result.artists.filter { selectedSourceName == null || it.sourceName == selectedSourceName }
+    }
+    val filteredPlaylists = remember(state.result.playlists, selectedSourceName, selectedFacet) {
+        if (selectedFacet != SearchFacetFilter.ALL) emptyList()
+        else state.result.playlists.filter { selectedSourceName == null || it.sourceName == selectedSourceName }
+    }
+
+    val hasAnyResult = filteredTracks.isNotEmpty() ||
+        filteredAlbums.isNotEmpty() ||
+        filteredArtists.isNotEmpty() ||
+        filteredPlaylists.isNotEmpty()
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -95,7 +166,7 @@ fun SearchScreen(
     ) {
         TitleBar(
             onBack = onBack,
-            text = "搜索",
+            text = if (isOffline) "搜索（离线模式）" else "聚合搜索",
             showBackBtn = true
         )
 
@@ -109,7 +180,7 @@ fun SearchScreen(
                 Box(modifier = Modifier.weight(1f)) {
                     if (state.query.isEmpty()) {
                         Text(
-                            text = "搜索歌名/歌手/专辑，支持拼音首字母（如 zjl）",
+                            text = "搜索歌名/歌手/专辑/歌单，支持拼音首字母（如 zjl / tfz）",
                             color = SaltTheme.colors.subText,
                             fontSize = 14.sp,
                             maxLines = 1,
@@ -138,12 +209,17 @@ fun SearchScreen(
                 }
                 if (state.query.isNotEmpty()) {
                     IconButton(
-                        onClick = { onQueryChange("") },
-                        modifier = Modifier.size(32.dp)
+                        onClick = {
+                            onQueryChange("")
+                            selectedType = SearchTypeTab.ALL
+                            selectedFacet = SearchFacetFilter.ALL
+                            selectedSourceName = null
+                        },
+                        modifier = Modifier.size(36.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Clear,
-                            contentDescription = "清除",
+                            contentDescription = "清除搜索词",
                             tint = SaltTheme.colors.subText,
                             modifier = Modifier.size(18.dp)
                         )
@@ -152,115 +228,182 @@ fun SearchScreen(
             }
         }
 
-        when {
-            state.isSearching -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = SaltTheme.colors.highlight)
+        if (state.query.isNotBlank()) {
+            // Type tabs: 全部 / 歌曲 / 专辑 / 歌手 / 歌单
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(SearchTypeTab.entries) { tab ->
+                    val count = when (tab) {
+                        SearchTypeTab.ALL -> filteredTracks.size + filteredAlbums.size + filteredArtists.size + filteredPlaylists.size
+                        SearchTypeTab.TRACKS -> filteredTracks.size
+                        SearchTypeTab.ALBUMS -> filteredAlbums.size
+                        SearchTypeTab.ARTISTS -> filteredArtists.size
+                        SearchTypeTab.PLAYLISTS -> filteredPlaylists.size
+                    }
+                    FilterPill(
+                        label = if (count > 0) "${tab.label} $count" else tab.label,
+                        selected = selectedType == tab,
+                        onClick = { selectedType = tab }
+                    )
                 }
             }
 
+            // Facet + source filters
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp, bottom = 4.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(SearchFacetFilter.entries) { facet ->
+                    FilterPill(
+                        label = facet.label,
+                        selected = selectedFacet == facet,
+                        onClick = { selectedFacet = facet }
+                    )
+                }
+                if (availableSources.size > 1) {
+                    items(availableSources) { srcName ->
+                        FilterPill(
+                            label = srcName,
+                            selected = selectedSourceName == srcName,
+                            onClick = {
+                                selectedSourceName = if (selectedSourceName == srcName) null else srcName
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        when {
+            state.isSearching && !hasAnyResult -> {
+                TrackListSkeleton(count = 7)
+            }
+
             state.query.isBlank() -> {
-                if (searchHistory.isNotEmpty()) {
+                val combinedHistory = remember(pinnedHistory, searchHistory) {
+                    val pinnedSet = pinnedHistory.map { it.lowercase() }.toSet()
+                    pinnedHistory to searchHistory.filterNot { it.lowercase() in pinnedSet }
+                }
+                val (pinned, recent) = combinedHistory
+                if (pinned.isNotEmpty() || recent.isNotEmpty()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        if (pinned.isNotEmpty()) {
                             Text(
-                                text = "最近搜索",
+                                text = "已置顶搜索",
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp
+                                fontSize = 13.sp,
+                                color = SaltTheme.colors.highlight
                             )
-                            Text(
-                                text = "清空",
-                                color = SaltTheme.colors.subText,
-                                fontSize = 12.sp,
-                                modifier = Modifier
-                                    .clickable(onClick = onClearHistory)
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            HistoryChipsFlow(
+                                items = pinned,
+                                isPinnedList = true,
+                                onSelect = onQueryChange,
+                                onTogglePin = onTogglePinHistory,
+                                onRemove = onTogglePinHistory
                             )
                         }
-                        val chipShape = RoundedCornerShape(6.dp)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            searchHistory.forEach { keyword ->
-                                Row(
+                        if (recent.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "最近搜索",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp
+                                )
+                                Text(
+                                    text = "清空记录",
+                                    color = SaltTheme.colors.subText,
+                                    fontSize = 12.sp,
                                     modifier = Modifier
-                                        .clip(chipShape)
-                                        .background(SaltTheme.colors.subBackground)
-                                        .border(Dp.Hairline, SaltTheme.colors.stroke, chipShape)
-                                        .clickable { onQueryChange(keyword) }
-                                        .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.History,
-                                        contentDescription = null,
-                                        tint = SaltTheme.colors.subText,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = keyword,
-                                        fontSize = 13.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = "删除记录",
-                                        tint = SaltTheme.colors.subText,
-                                        modifier = Modifier
-                                            .size(15.dp)
-                                            .clickable { onRemoveHistory(keyword) }
-                                    )
-                                }
+                                        .clickable(onClick = onClearHistory)
+                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                )
                             }
+                            HistoryChipsFlow(
+                                items = recent,
+                                isPinnedList = false,
+                                onSelect = onQueryChange,
+                                onTogglePin = onTogglePinHistory,
+                                onRemove = onRemoveHistory
+                            )
                         }
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "提示：本地与已加载曲库均支持中文拼音首字母瞬间检索（例如输入 zjl 搜周杰伦）",
+                            text = if (isOffline) {
+                                "当前处于离线状态：仅秒速检索本地、已离线及已缓存曲库"
+                            } else {
+                                "提示：先秒出本地与缓存结果，再合并远程曲库；支持拼音首字母（如 zjl / tfz / zly）"
+                            },
                             color = SaltTheme.colors.subText,
                             style = SaltTheme.textStyles.sub
                         )
                     }
                 } else {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(
-                            text = "输入关键词或拼音首字母（如 zjl），检索本地与全部远程音乐源",
-                            color = SaltTheme.colors.subText,
-                            style = SaltTheme.textStyles.sub
-                        )
-                    }
-                }
-            }
-
-            state.result.tracks.isEmpty() && state.result.albums.isEmpty() && state.result.artists.isEmpty() -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "未找到与“${state.query}”相关的内容",
-                        color = SaltTheme.colors.subText,
-                        style = SaltTheme.textStyles.sub
+                    UnifiedStateView(
+                        kind = if (isOffline) UnifiedStateKind.OFFLINE else UnifiedStateKind.EMPTY,
+                        title = if (isOffline) "离线搜索已就绪" else "聚合搜索本地与全部远程音乐源",
+                        subtitle = "支持歌名、歌手、专辑、歌单及中文拼音首字母（如 zjl / tfz）"
                     )
                 }
             }
 
+            !hasAnyResult -> {
+                UnifiedStateView(
+                    kind = if (isOffline) UnifiedStateKind.OFFLINE else UnifiedStateKind.EMPTY,
+                    title = "未找到与“${state.query}”相关的内容",
+                    subtitle = if (selectedFacet != SearchFacetFilter.ALL || selectedSourceName != null) {
+                        "可尝试清除上方筛选条件查看更多结果"
+                    } else if (isOffline) {
+                        "当前处于离线状态，仅搜索本地与已缓存内容"
+                    } else {
+                        "尝试更换关键词或检查音乐源连接"
+                    },
+                    actionLabel = if (selectedFacet != SearchFacetFilter.ALL || selectedSourceName != null) "重置筛选" else null,
+                    onAction = if (selectedFacet != SearchFacetFilter.ALL || selectedSourceName != null) {
+                        {
+                            selectedFacet = SearchFacetFilter.ALL
+                            selectedSourceName = null
+                        }
+                    } else null
+                )
+            }
+
             else -> {
+                val highlightColor = SaltTheme.colors.highlight
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 96.dp)
                 ) {
-                    if (state.result.tracks.isNotEmpty()) {
-                        item { ItemOuterTitle(text = "歌曲 (${state.result.tracks.size})") }
-                        itemsIndexed(state.result.tracks, key = { _, t -> "s_t_${t.id}" }) { index, track ->
+                    if (state.isSearching) {
+                        item {
+                            Text(
+                                text = "已先展示本地与缓存结果，正在合并远程曲库...",
+                                color = SaltTheme.colors.highlight,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    if ((selectedType == SearchTypeTab.ALL || selectedType == SearchTypeTab.TRACKS) && filteredTracks.isNotEmpty()) {
+                        item { ItemOuterTitle(text = "歌曲 (${filteredTracks.size})") }
+                        itemsIndexed(filteredTracks, key = { _, t -> "s_t_${t.id}" }) { index, track ->
                             Column(
                                 modifier = Modifier
                                     .padding(horizontal = 12.dp)
@@ -271,7 +414,7 @@ fun SearchScreen(
                                     isCurrent = track.id == currentTrackId,
                                     isPlaying = isPlaying,
                                     downloadProgress = activeDownloads[track.id],
-                                    onClick = { onPlayTracks(state.result.tracks, index) },
+                                    onClick = { onPlayTracks(filteredTracks, index) },
                                     onToggleStar = { onToggleStar(track) },
                                     onPlayNext = { onPlayNext(track) },
                                     onAddToQueue = { onAddToQueue(track) },
@@ -280,16 +423,16 @@ fun SearchScreen(
                                     onDeleteOffline = { onDeleteOffline(track.id) },
                                     onShowSpecs = { onShowSpecs(track) }
                                 )
-                                if (index < state.result.tracks.lastIndex) {
+                                if (index < filteredTracks.lastIndex) {
                                     ItemDivider(startIndent = 72.dp)
                                 }
                             }
                         }
                     }
 
-                    if (state.result.albums.isNotEmpty()) {
-                        item { ItemOuterTitle(text = "专辑 (${state.result.albums.size})") }
-                        itemsIndexed(state.result.albums, key = { _, a -> "s_a_${a.id}" }) { index, album ->
+                    if ((selectedType == SearchTypeTab.ALL || selectedType == SearchTypeTab.ALBUMS) && filteredAlbums.isNotEmpty()) {
+                        item { ItemOuterTitle(text = "专辑 (${filteredAlbums.size})") }
+                        itemsIndexed(filteredAlbums, key = { _, a -> "s_a_${a.id}" }) { index, album ->
                             Column(
                                 modifier = Modifier
                                     .padding(horizontal = 12.dp)
@@ -311,8 +454,10 @@ fun SearchScreen(
                                     )
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = album.title,
+                                        androidx.compose.material3.Text(
+                                            text = buildHighlightedAnnotatedString(album.title, state.query, highlightColor),
+                                            color = SaltTheme.colors.text,
+                                            fontSize = 14.sp,
                                             fontWeight = FontWeight.Medium,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -326,16 +471,16 @@ fun SearchScreen(
                                         )
                                     }
                                 }
-                                if (index < state.result.albums.lastIndex) {
+                                if (index < filteredAlbums.lastIndex) {
                                     ItemDivider(startIndent = 72.dp)
                                 }
                             }
                         }
                     }
 
-                    if (state.result.artists.isNotEmpty()) {
-                        item { ItemOuterTitle(text = "歌手 (${state.result.artists.size})") }
-                        itemsIndexed(state.result.artists, key = { _, ar -> "s_ar_${ar.id}" }) { index, artist ->
+                    if ((selectedType == SearchTypeTab.ALL || selectedType == SearchTypeTab.ARTISTS) && filteredArtists.isNotEmpty()) {
+                        item { ItemOuterTitle(text = "歌手 (${filteredArtists.size})") }
+                        itemsIndexed(filteredArtists, key = { _, ar -> "s_ar_${ar.id}" }) { index, artist ->
                             Column(
                                 modifier = Modifier
                                     .padding(horizontal = 12.dp)
@@ -361,8 +506,10 @@ fun SearchScreen(
                                         Spacer(modifier = Modifier.width(12.dp))
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = artist.name,
+                                        androidx.compose.material3.Text(
+                                            text = buildHighlightedAnnotatedString(artist.name, state.query, highlightColor),
+                                            color = SaltTheme.colors.text,
+                                            fontSize = 14.sp,
                                             fontWeight = FontWeight.Medium
                                         )
                                         Text(
@@ -372,13 +519,125 @@ fun SearchScreen(
                                         )
                                     }
                                 }
-                                if (index < state.result.artists.lastIndex) {
+                                if (index < filteredArtists.lastIndex) {
                                     ItemDivider()
                                 }
                             }
                         }
                     }
+
+                    if ((selectedType == SearchTypeTab.ALL || selectedType == SearchTypeTab.PLAYLISTS) && filteredPlaylists.isNotEmpty()) {
+                        item { ItemOuterTitle(text = "歌单 (${filteredPlaylists.size})") }
+                        itemsIndexed(filteredPlaylists, key = { _, pl -> "s_pl_${pl.id}" }) { index, playlist ->
+                            Column(
+                                modifier = Modifier
+                                    .padding(horizontal = 12.dp)
+                                    .background(SaltTheme.colors.subBackground)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onOpenPlaylist(playlist) }
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(SaltTheme.colors.highlight.copy(alpha = 0.12f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                                            contentDescription = null,
+                                            tint = SaltTheme.colors.highlight,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        androidx.compose.material3.Text(
+                                            text = buildHighlightedAnnotatedString(playlist.name, state.query, highlightColor),
+                                            color = SaltTheme.colors.text,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${playlist.songCount} 首 · ${playlist.sourceName}",
+                                            color = SaltTheme.colors.subText,
+                                            style = SaltTheme.textStyles.sub
+                                        )
+                                    }
+                                }
+                                if (index < filteredPlaylists.lastIndex) {
+                                    ItemDivider(startIndent = 68.dp)
+                                }
+                            }
+                        }
+                    }
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HistoryChipsFlow(
+    items: List<String>,
+    isPinnedList: Boolean,
+    onSelect: (String) -> Unit,
+    onTogglePin: (String) -> Unit,
+    onRemove: (String) -> Unit
+) {
+    val chipShape = RoundedCornerShape(6.dp)
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items.forEach { keyword ->
+            Row(
+                modifier = Modifier
+                    .clip(chipShape)
+                    .background(
+                        if (isPinnedList) SaltTheme.colors.highlight.copy(alpha = 0.12f)
+                        else SaltTheme.colors.subBackground
+                    )
+                    .border(
+                        Dp.Hairline,
+                        if (isPinnedList) SaltTheme.colors.highlight.copy(alpha = 0.35f) else SaltTheme.colors.stroke,
+                        chipShape
+                    )
+                    .clickable { onSelect(keyword) }
+                    .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = if (isPinnedList) Icons.Rounded.PushPin else Icons.Rounded.History,
+                    contentDescription = if (isPinnedList) "取消置顶" else "置顶搜索词",
+                    tint = if (isPinnedList) SaltTheme.colors.highlight else SaltTheme.colors.subText,
+                    modifier = Modifier
+                        .size(14.dp)
+                        .clickable { onTogglePin(keyword) }
+                )
+                Text(
+                    text = keyword,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "移除记录",
+                    tint = SaltTheme.colors.subText,
+                    modifier = Modifier
+                        .size(15.dp)
+                        .clickable { onRemove(keyword) }
+                )
             }
         }
     }

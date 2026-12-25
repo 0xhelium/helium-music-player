@@ -50,4 +50,19 @@ class LrcParserTest {
         assertFalse(lyrics!!.isSynced)
         assertEquals("Line 1\nLine 2", lyrics.plainText)
     }
+
+    @Test
+    fun `decodeBytes handles UTF-8 BOM and GBK encoded Chinese lyrics`() {
+        val sample = "[00:12.34]故事的小黄花"
+        val utf8BomBytes = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) +
+            sample.toByteArray(Charsets.UTF_8)
+        assertEquals(sample, LrcParser.decodeBytes(utf8BomBytes))
+
+        val gbkBytes = sample.toByteArray(java.nio.charset.Charset.forName("GBK"))
+        val decodedGbk = LrcParser.decodeBytes(gbkBytes)
+        assertEquals(sample, decodedGbk)
+        val parsed = LrcParser.parse(decodedGbk)
+        assertNotNull(parsed)
+        assertEquals("故事的小黄花", parsed!!.syncedLines[0].text)
+    }
 }

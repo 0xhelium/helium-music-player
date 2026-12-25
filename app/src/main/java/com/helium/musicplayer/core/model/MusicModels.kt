@@ -208,8 +208,16 @@ data class Lyrics(
 data class SearchResult(
     val tracks: List<Track> = emptyList(),
     val albums: List<Album> = emptyList(),
-    val artists: List<Artist> = emptyList()
+    val artists: List<Artist> = emptyList(),
+    val playlists: List<Playlist> = emptyList()
 )
+
+enum class QueueItemOrigin(val label: String) {
+    USER_PLAY(""),
+    PLAY_NEXT("插播"),
+    ADDED("待播"),
+    AUTOPLAY("自动续播 ∞")
+}
 
 data class LibraryCounts(
     val tracks: Int = 0,
@@ -244,6 +252,7 @@ data class EqualizerUiState(
 data class SleepTimerState(
     val active: Boolean = false,
     val stopAfterCurrentTrack: Boolean = false,
+    val stopAfterTracksRemaining: Int = 0,
     val remainingMs: Long = 0L
 )
 
@@ -257,6 +266,7 @@ data class ArtistEnrichment(
 data class PlaybackUiState(
     val currentTrack: Track? = null,
     val queue: List<Track> = emptyList(),
+    val queueOrigins: Map<String, QueueItemOrigin> = emptyMap(),
     val currentIndex: Int = -1,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,

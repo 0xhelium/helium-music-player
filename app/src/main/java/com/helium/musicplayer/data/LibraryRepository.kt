@@ -472,21 +472,22 @@ class LibraryRepository(
         )
     }
 
-    suspend fun search(
+    suspend fun resolveRefreshedStreamUrl(track: Track): String? {
+        if (track.sourceType == SourceType.LOCAL || track.isDownloadedOffline) return null
+        val source = getSourceById(track.sourceId) ?: return null
+        return runCatching { source.resolveStreamUrl(track) }.getOrNull()
+    }
+
+    suspend fun searchLocalInstant(
         query: String,
-        servers: List<ServerConfig>,
-        localEnabled: Boolean,
-        sourceFilter: String,
-        offlineModeEnabled: Boolean = false,
         inMemoryTracks: List<Track> = emptyList(),
         inMemoryAlbums: List<Album> = emptyList(),
-        inMemoryArtists: List<Artist> = emptyList()
-    ): SearchResult = coroutineScope {
+        inMemoryArtists: List<Artist> = emptyList(),
+        inMemoryPlaylists: List<Playlist> = emptyList()
+    ): SearchResult {
         val q = query.trim()
-        if (q.isEmpty()) return@coroutineScope SearchResult()
+        if (q.isEmpty()) return SearchResult()
         val offlineMap = offlineDownloadManager?.getOfflinePathMap().orEmpty()
-
-        // Instant local + Pinyin initial matching across loaded/cached catalog (e.g. "zjl" -> "周杰伦")
         val pinyinTracks = inMemoryTracks.filter { t ->
             com.helium.musicplayer.core.util.PinyinMatcher.matches(t.title, q) ||
                 com.helium.musicplayer.core.util.PinyinMatcher.matches(t.artist, q) ||
@@ -499,13 +500,41 @@ class LibraryRepository(
         val pinyinArtists = inMemoryArtists.filter { ar ->
             com.helium.musicplayer.core.util.PinyinMatcher.matches(ar.name, q)
         }.take(30)
+        val pinyinPlaylists = inMemoryPlaylists.filter { pl ->
+            com.helium.musicplayer.core.util.PinyinMatcher.matches(pl.name, q)
+        }.take(20)
+        return SearchResult(
+            tracks = pinyinTracks.applyOfflinePaths(offlineMap),
+            albums = pinyinAlbums,
+            artists = pinyinArtists,
+            playlists = pinyinPlaylists
+        )
+    }
 
-        if (offlineModeEnabled) {
-            return@coroutineScope SearchResult(
-                tracks = pinyinTracks.applyOfflinePaths(offlineMap),
-                albums = pinyinAlbums,
-                artists = pinyinArtists
-            )
+    suspend fun search(
+        query: String,
+        servers: List<ServerConfig>,
+        localEnabled: Boolean,
+        sourceFilter: String,
+        offlineModeEnabled: Boolean = false,
+        inMemoryTracks: List<Track> = emptyList(),
+        inMemoryAlbums: List<Album> = emptyList(),
+        inMemoryArtists: List<Artist> = emptyList(),
+        inMemoryPlaylists: List<Playlist> = emptyList()
+    ): SearchResult = coroutineScope {
+        val q = query.trim()
+        if (q.isEmpty()) return@coroutineScope SearchResult()
+        val offlineMap = offlineDownloadManager?.getOfflinePathMap().orEmpty()
+        val instant = searchLocalInstant(
+            query = q,
+            inMemoryTracks = inMemoryTracks,
+            inMemoryAlbums = inMemoryAlbums,
+            inMemoryArtists = inMemoryArtists,
+            inMemoryPlaylists = inMemoryPlaylists
+        )
+
+        if (offlineModeEnabled || networkMonitor?.isOnline() == false) {
+            return@coroutineScope instant
         }
 
         val sources = resolveSources(servers, localEnabled, sourceFilter)
@@ -514,11 +543,12 @@ class LibraryRepository(
         }.awaitAll()
 
         SearchResult(
-            tracks = (results.flatMap { it.tracks } + pinyinTracks)
+            tracks = (results.flatMap { it.tracks } + instant.tracks)
                 .distinctBy { it.id }
                 .applyOfflinePaths(offlineMap),
-            albums = (results.flatMap { it.albums } + pinyinAlbums).distinctBy { it.id },
-            artists = (results.flatMap { it.artists } + pinyinArtists).distinctBy { it.id }
+            albums = (results.flatMap { it.albums } + instant.albums).distinctBy { it.id },
+            artists = (results.flatMap { it.artists } + instant.artists).distinctBy { it.id },
+            playlists = (results.flatMap { it.playlists } + instant.playlists).distinctBy { it.id }
         )
     }
 

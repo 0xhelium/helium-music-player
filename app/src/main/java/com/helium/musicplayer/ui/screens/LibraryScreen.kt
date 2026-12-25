@@ -284,17 +284,9 @@ fun LibraryScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                contentAlignment = Alignment.Center
+                contentAlignment = Alignment.TopCenter
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(color = SaltTheme.colors.highlight)
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "正在加载曲库...",
-                        color = SaltTheme.colors.subText,
-                        style = SaltTheme.textStyles.sub
-                    )
-                }
+                com.helium.musicplayer.ui.components.TrackListSkeleton(count = 9)
             }
         } else {
             Box(modifier = Modifier.weight(1f)) {

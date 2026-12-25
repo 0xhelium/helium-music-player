@@ -69,4 +69,10 @@ interface MusicSource {
 
     suspend fun deletePlaylist(playlistId: String): Result<Unit> =
         Result.failure(UnsupportedOperationException("该音乐源暂不支持删除歌单"))
+
+    /**
+     * Re-resolves a fresh playback stream URL for [track] under the current network state
+     * (e.g. Wi-Fi LAN lossless vs Cellular WAN transcode). Returns null if unchanged/unsupported.
+     */
+    suspend fun resolveStreamUrl(track: Track): String? = null
 }

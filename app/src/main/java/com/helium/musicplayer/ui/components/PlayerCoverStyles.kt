@@ -173,10 +173,11 @@ private fun VinylCoverView(
     onTapCover: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val reducedMotion = com.helium.musicplayer.ui.theme.rememberReducedMotionEnabled()
     // Persistent rotation angle that pauses smoothly in place without snapping back to 0°
     val rotation = remember { Animatable(0f) }
-    LaunchedEffect(isPlaying, track.id) {
-        if (isPlaying) {
+    LaunchedEffect(isPlaying, track.id, reducedMotion) {
+        if (isPlaying && !reducedMotion) {
             while (true) {
                 val start = rotation.value % 360f
                 rotation.snapTo(start)

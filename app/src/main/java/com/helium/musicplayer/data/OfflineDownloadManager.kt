@@ -5,25 +5,50 @@ import com.helium.musicplayer.core.model.SourceType
 import com.helium.musicplayer.core.model.Track
 import com.helium.musicplayer.data.db.LibraryCacheDao
 import com.helium.musicplayer.data.db.OfflineTrackEntity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+
+enum class OfflineDownloadStatus(val label: String) {
+    QUEUED("等待下载"),
+    DOWNLOADING("下载中"),
+    PAUSED("已暂停"),
+    FAILED("下载失败"),
+    COMPLETED("已完成")
+}
+
+data class OfflineDownloadTask(
+    val track: Track,
+    val status: OfflineDownloadStatus,
+    val progress: Float = 0f,
+    val bytesDownloaded: Long = 0L,
+    val totalBytes: Long = -1L,
+    val errorMessage: String? = null,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
 
 class OfflineDownloadManager(
     private val context: Context,
     private val httpClient: OkHttpClient,
-    private val cacheDao: LibraryCacheDao
+    private val cacheDao: LibraryCacheDao,
+    private val networkMonitor: NetworkQualityMonitor? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -33,31 +58,129 @@ class OfflineDownloadManager(
     private val _activeDownloads = MutableStateFlow<Map<String, Float>>(emptyMap())
     val activeDownloads: StateFlow<Map<String, Float>> = _activeDownloads.asStateFlow()
 
+    private val _downloadTasks = MutableStateFlow<Map<String, OfflineDownloadTask>>(emptyMap())
+    val downloadTasks: StateFlow<Map<String, OfflineDownloadTask>> = _downloadTasks.asStateFlow()
+
     val offlineTracksFlow: Flow<List<OfflineTrackEntity>> = cacheDao.observeOfflineTracks()
+
+    @Volatile
+    var wifiOnlyEnabled: Boolean = false
+
+    private val runningJobs = ConcurrentHashMap<String, Job>()
+    private val activeCalls = ConcurrentHashMap<String, Call>()
 
     fun enqueueDownload(track: Track, onCompleted: (() -> Unit)? = null) {
         if (track.sourceType == SourceType.LOCAL) return
-        if (_activeDownloads.value.containsKey(track.id)) return
-        scope.launch {
-            downloadTrackBlocking(track)
-            onCompleted?.invoke()
+        if (runningJobs[track.id]?.isActive == true) return
+
+        updateTask(
+            OfflineDownloadTask(
+                track = track,
+                status = OfflineDownloadStatus.QUEUED,
+                progress = _downloadTasks.value[track.id]?.progress ?: 0f,
+                bytesDownloaded = _downloadTasks.value[track.id]?.bytesDownloaded ?: 0L,
+                totalBytes = _downloadTasks.value[track.id]?.totalBytes ?: -1L
+            )
+        )
+        val job = scope.launch {
+            try {
+                val succeeded = downloadTrackWithResume(track)
+                if (succeeded) {
+                    onCompleted?.invoke()
+                }
+            } finally {
+                runningJobs.remove(track.id)
+                activeCalls.remove(track.id)
+            }
         }
+        runningJobs[track.id] = job
     }
 
     fun enqueueBatchDownload(tracks: List<Track>, onCompleted: (() -> Unit)? = null) {
         val remoteTracks = tracks.filter { it.sourceType != SourceType.LOCAL }
         if (remoteTracks.isEmpty()) return
+        remoteTracks.forEach { t ->
+            if (runningJobs[t.id]?.isActive != true) {
+                updateTask(
+                    OfflineDownloadTask(
+                        track = t,
+                        status = OfflineDownloadStatus.QUEUED
+                    )
+                )
+            }
+        }
         scope.launch {
             for (track in remoteTracks) {
                 if (cacheDao.getOfflineTrack(track.id) == null) {
-                    downloadTrackBlocking(track)
+                    if (runningJobs[track.id]?.isActive == true) continue
+                    val currentStatus = _downloadTasks.value[track.id]?.status
+                    if (currentStatus == OfflineDownloadStatus.PAUSED) continue
+                    val job = launch {
+                        try {
+                            downloadTrackWithResume(track)
+                        } finally {
+                            runningJobs.remove(track.id)
+                            activeCalls.remove(track.id)
+                        }
+                    }
+                    runningJobs[track.id] = job
+                    job.join()
+                } else {
+                    _downloadTasks.update { it - track.id }
                 }
             }
             onCompleted?.invoke()
         }
     }
 
+    fun pauseDownload(trackId: String) {
+        activeCalls.remove(trackId)?.cancel()
+        runningJobs.remove(trackId)?.cancel()
+        _activeDownloads.update { it - trackId }
+        _downloadTasks.update { map ->
+            val existing = map[trackId] ?: return@update map
+            map + (trackId to existing.copy(
+                status = OfflineDownloadStatus.PAUSED,
+                errorMessage = "已暂停（保留已下载进度，可断点续传）",
+                updatedAtMs = System.currentTimeMillis()
+            ))
+        }
+    }
+
+    fun resumeOrRetryDownload(trackId: String, onCompleted: (() -> Unit)? = null) {
+        val task = _downloadTasks.value[trackId] ?: return
+        enqueueDownload(task.track, onCompleted)
+    }
+
+    fun retryAllFailedOrPaused(onCompleted: (() -> Unit)? = null) {
+        val retryable = _downloadTasks.value.values
+            .filter {
+                it.status == OfflineDownloadStatus.FAILED || it.status == OfflineDownloadStatus.PAUSED
+            }
+            .map { it.track }
+        if (retryable.isNotEmpty()) {
+            enqueueBatchDownload(retryable, onCompleted)
+        }
+    }
+
+    fun cancelDownload(trackId: String) {
+        activeCalls.remove(trackId)?.cancel()
+        runningJobs.remove(trackId)?.cancel()
+        _activeDownloads.update { it - trackId }
+        val task = _downloadTasks.value[trackId]
+        _downloadTasks.update { it - trackId }
+        if (task != null) {
+            scope.launch {
+                runCatching { partFileFor(task.track).delete() }
+            }
+        }
+    }
+
     suspend fun deleteDownload(trackId: String) = withContext(Dispatchers.IO) {
+        activeCalls.remove(trackId)?.cancel()
+        runningJobs.remove(trackId)?.cancel()
+        _activeDownloads.update { it - trackId }
+        _downloadTasks.update { it - trackId }
         val entry = cacheDao.getOfflineTrack(trackId)
         if (entry != null) {
             runCatching { File(entry.localPath).delete() }
@@ -66,6 +189,12 @@ class OfflineDownloadManager(
     }
 
     suspend fun clearAllDownloads() = withContext(Dispatchers.IO) {
+        activeCalls.values.forEach { runCatching { it.cancel() } }
+        activeCalls.clear()
+        runningJobs.values.forEach { it.cancel() }
+        runningJobs.clear()
+        _activeDownloads.value = emptyMap()
+        _downloadTasks.value = emptyMap()
         runCatching { offlineDir.listFiles()?.forEach { it.delete() } }
         cacheDao.clearAllOfflineTracks()
     }
@@ -76,37 +205,105 @@ class OfflineDownloadManager(
             .associate { it.trackId to it.localPath }
     }
 
-    private suspend fun downloadTrackBlocking(track: Track) {
-        _activeDownloads.update { it + (track.id to 0f) }
+    private fun partFileFor(track: Track): File {
         val ext = track.suffix?.lowercase()?.takeIf { it.length in 2..5 } ?: "audio"
         val safeName = sha256Short(track.id) + "." + ext
-        val targetFile = File(offlineDir, safeName)
-        val tmpFile = File(offlineDir, "$safeName.part")
+        return File(offlineDir, "$safeName.part")
+    }
 
-        runCatching {
-            val req = Request.Builder().url(track.streamUrl).get().build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                val body = resp.body ?: error("Empty body")
-                val total = body.contentLength()
-                var written = 0L
+    private fun targetFileFor(track: Track): File {
+        val ext = track.suffix?.lowercase()?.takeIf { it.length in 2..5 } ?: "audio"
+        val safeName = sha256Short(track.id) + "." + ext
+        return File(offlineDir, safeName)
+    }
+
+    private suspend fun downloadTrackWithResume(track: Track): Boolean = withContext(Dispatchers.IO) {
+        if (wifiOnlyEnabled && networkMonitor != null && !networkMonitor.isWifiConnected()) {
+            updateTask(
+                OfflineDownloadTask(
+                    track = track,
+                    status = OfflineDownloadStatus.PAUSED,
+                    progress = _downloadTasks.value[track.id]?.progress ?: 0f,
+                    bytesDownloaded = _downloadTasks.value[track.id]?.bytesDownloaded ?: 0L,
+                    totalBytes = _downloadTasks.value[track.id]?.totalBytes ?: -1L,
+                    errorMessage = "等待 Wi-Fi 连接（已开启仅 Wi-Fi 下载）"
+                )
+            )
+            return@withContext false
+        }
+
+        val targetFile = targetFileFor(track)
+        val tmpFile = partFileFor(track)
+        val existingBytes = if (tmpFile.exists()) tmpFile.length().coerceAtLeast(0L) else 0L
+
+        _activeDownloads.update { it + (track.id to 0f) }
+        updateTask(
+            OfflineDownloadTask(
+                track = track,
+                status = OfflineDownloadStatus.DOWNLOADING,
+                bytesDownloaded = existingBytes
+            )
+        )
+
+        val result = runCatching {
+            val reqBuilder = Request.Builder().url(track.streamUrl).get()
+            if (existingBytes > 0L) {
+                reqBuilder.header("Range", "bytes=$existingBytes-")
+            }
+            val call = httpClient.newCall(reqBuilder.build())
+            activeCalls[track.id] = call
+
+            call.execute().use { resp ->
+                if (!resp.isSuccessful && resp.code != 206) {
+                    // If Range was not satisfiable (416), delete corrupt partial file so retry starts fresh
+                    if (resp.code == 416) runCatching { tmpFile.delete() }
+                    error("HTTP ${resp.code} ${resp.message}")
+                }
+                val isPartialAppend = resp.code == 206 && existingBytes > 0L
+                val body = resp.body ?: error("响应体为空")
+                val contentLen = body.contentLength()
+                val totalBytes = when {
+                    contentLen <= 0L -> -1L
+                    isPartialAppend -> existingBytes + contentLen
+                    else -> contentLen
+                }
+                var written = if (isPartialAppend) existingBytes else 0L
+
                 body.byteStream().use { input ->
-                    tmpFile.outputStream().use { out ->
+                    FileOutputStream(tmpFile, isPartialAppend).use { out ->
                         val buf = ByteArray(16 * 1024)
-                        while (true) {
+                        var lastUiUpdateMs = 0L
+                        while (isActive) {
                             val read = input.read(buf)
                             if (read <= 0) break
                             out.write(buf, 0, read)
                             written += read
-                            if (total > 0L) {
-                                val fraction = (written.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                            val now = System.currentTimeMillis()
+                            if (now - lastUiUpdateMs >= 120L) {
+                                lastUiUpdateMs = now
+                                val fraction = if (totalBytes > 0L) {
+                                    (written.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                                } else 0f
                                 _activeDownloads.update { it + (track.id to fraction) }
+                                updateTask(
+                                    OfflineDownloadTask(
+                                        track = track,
+                                        status = OfflineDownloadStatus.DOWNLOADING,
+                                        progress = fraction,
+                                        bytesDownloaded = written,
+                                        totalBytes = totalBytes
+                                    )
+                                )
                             }
                         }
                     }
                 }
+                if (!isActive) throw CancellationException("Download paused or cancelled")
                 if (targetFile.exists()) targetFile.delete()
-                tmpFile.renameTo(targetFile)
+                if (!tmpFile.renameTo(targetFile)) {
+                    tmpFile.copyTo(targetFile, overwrite = true)
+                    tmpFile.delete()
+                }
                 cacheDao.upsertOfflineTrack(
                     OfflineTrackEntity(
                         trackId = track.id,
@@ -120,10 +317,39 @@ class OfflineDownloadManager(
                     )
                 )
             }
-        }.onFailure {
-            runCatching { tmpFile.delete() }
         }
+
         _activeDownloads.update { it - track.id }
+        result.fold(
+            onSuccess = {
+                _downloadTasks.update { it - track.id }
+                true
+            },
+            onFailure = { err ->
+                if (err is CancellationException) {
+                    // Keep PAUSED state set by pauseDownload() or removed by cancelDownload()
+                    false
+                } else {
+                    val currentPartial = if (tmpFile.exists()) tmpFile.length() else 0L
+                    val existingTask = _downloadTasks.value[track.id]
+                    updateTask(
+                        OfflineDownloadTask(
+                            track = track,
+                            status = OfflineDownloadStatus.FAILED,
+                            progress = existingTask?.progress ?: 0f,
+                            bytesDownloaded = currentPartial,
+                            totalBytes = existingTask?.totalBytes ?: -1L,
+                            errorMessage = err.message ?: "网络连接中断"
+                        )
+                    )
+                    false
+                }
+            }
+        )
+    }
+
+    private fun updateTask(task: OfflineDownloadTask) {
+        _downloadTasks.update { it + (task.track.id to task) }
     }
 
     private fun sha256Short(text: String): String {

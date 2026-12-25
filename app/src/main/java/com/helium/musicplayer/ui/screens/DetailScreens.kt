@@ -84,9 +84,7 @@ fun AlbumDetailScreen(
         )
 
         if (state.isLoading) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = SaltTheme.colors.highlight)
-            }
+            com.helium.musicplayer.ui.components.TrackListSkeleton(count = 8)
             return
         }
 
@@ -236,9 +234,7 @@ fun ArtistDetailScreen(
         )
 
         if (state.isLoading) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = SaltTheme.colors.highlight)
-            }
+            com.helium.musicplayer.ui.components.TrackListSkeleton(count = 8)
             return
         }
 
@@ -397,9 +393,7 @@ fun PlaylistDetailScreen(
         )
 
         if (state.isLoading) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = SaltTheme.colors.highlight)
-            }
+            com.helium.musicplayer.ui.components.TrackListSkeleton(count = 8)
             return
         }
 

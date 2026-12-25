@@ -332,6 +332,11 @@ class SubsonicApiClient(
         )
     }
 
+    suspend fun buildRefreshedStreamUrl(songId: String): String {
+        effectiveConfig()
+        return buildStreamUrl(songId)
+    }
+
     fun buildStreamUrl(songId: String): String {
         val (bitRate, format) = networkMonitor?.resolveBitrateAndFormat(config)
             ?: (config.maxBitRateKbps to config.preferredFormat)

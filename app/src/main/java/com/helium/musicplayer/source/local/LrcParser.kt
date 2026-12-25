@@ -2,6 +2,9 @@ package com.helium.musicplayer.source.local
 
 import com.helium.musicplayer.core.model.LyricLine
 import com.helium.musicplayer.core.model.Lyrics
+import java.nio.ByteBuffer
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import kotlin.math.abs
 
 /**
@@ -13,14 +16,54 @@ object LrcParser {
     private val offsetRegex = Regex("""\[offset:\s*(-?\d+)\s*]""", RegexOption.IGNORE_CASE)
     private val metadataTagRegex = Regex("""^\[[a-zA-Z]+:.*]$""")
 
+    /**
+     * Automatically detects UTF-8 BOM, UTF-16 LE/BE BOM, valid UTF-8, or falls back to GB18030/GBK
+     * so legacy Chinese LRC files never render as mojibake.
+     */
+    fun decodeBytes(bytes: ByteArray): String {
+        if (bytes.isEmpty()) return ""
+        // 1. UTF-8 BOM
+        if (bytes.size >= 3 &&
+            bytes[0] == 0xEF.toByte() &&
+            bytes[1] == 0xBB.toByte() &&
+            bytes[2] == 0xBF.toByte()
+        ) {
+            return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+        }
+        // 2. UTF-16 LE / BE BOM
+        if (bytes.size >= 2) {
+            if (bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
+                return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+            }
+            if (bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+                return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+            }
+        }
+        // 3. Strict UTF-8 check
+        val utf8Result = runCatching {
+            val decoder = Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            decoder.decode(ByteBuffer.wrap(bytes)).toString()
+        }.getOrNull()
+        if (utf8Result != null) return utf8Result
+
+        // 4. Fallback to GB18030 / GBK for legacy Chinese .lrc files
+        val gbCharset = runCatching { Charset.forName("GB18030") }.getOrNull()
+            ?: runCatching { Charset.forName("GBK") }.getOrNull()
+            ?: Charsets.UTF_8
+        return String(bytes, gbCharset)
+    }
+
     fun parse(rawText: String?): Lyrics? {
         if (rawText.isNullOrBlank()) return null
+        val cleanedRaw = rawText.removePrefix("\uFEFF")
 
         var offsetMs = 0L
         val rawSynced = mutableListOf<Pair<Long, String>>()
         val plainLines = mutableListOf<String>()
 
-        rawText.lineSequence().forEach { originalLine ->
+        cleanedRaw.lineSequence().forEach { originalLine ->
             val trimmed = originalLine.trim()
             if (trimmed.isEmpty()) return@forEach
 

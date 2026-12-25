@@ -477,6 +477,11 @@ class JellyfinMusicSource(
         }
     }
 
+    override suspend fun resolveStreamUrl(track: Track): String? = runCatching {
+        val (token, uid) = ensureSession()
+        buildStreamUrl(track.remoteId, token, uid)
+    }.getOrNull()
+
     private fun buildStreamUrl(itemId: String, token: String, uid: String): String {
         val (bitrateKbps, format) = networkMonitor?.resolveBitrateAndFormat(config)
             ?: (config.maxBitRateKbps to config.preferredFormat)
