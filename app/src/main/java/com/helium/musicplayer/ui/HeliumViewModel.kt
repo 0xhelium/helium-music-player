@@ -1518,6 +1518,12 @@ class HeliumViewModel(
         }
     }
 
+    fun setMiniPlayerLyricsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            configStore.setMiniPlayerLyricsEnabled(enabled)
+        }
+    }
+
     fun translateCurrentLyrics() {
         val prefs = preferences.value
         if (!prefs.hasDeepSeekConfigured) {

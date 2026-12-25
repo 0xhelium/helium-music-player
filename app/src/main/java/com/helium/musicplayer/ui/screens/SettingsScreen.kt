@@ -124,6 +124,7 @@ fun SettingsScreen(
     onToggleAutoplay: (Boolean) -> Unit,
     onSelectCrossfadeSec: (Int) -> Unit,
     onToggleLyricAlignmentLeft: (Boolean) -> Unit,
+    onToggleMiniPlayerLyrics: (Boolean) -> Unit = {},
     onUpdateMetadataEnrich: (
         enabled: Boolean?,
         covers: Boolean?,
@@ -650,6 +651,13 @@ fun SettingsScreen(
                 onChange = onToggleLyricAlignmentLeft,
                 text = "歌词居左大字呼吸排版",
                 sub = "开启后采用 Apple Music 风格居左大字排版，关闭为居中排版"
+            )
+            ItemDivider()
+            ItemSwitcher(
+                state = preferences.miniPlayerLyricsEnabled,
+                onChange = onToggleMiniPlayerLyrics,
+                text = "底部播控栏显示实时歌词",
+                sub = "播放含同步歌词的歌曲时，在底部音乐条中实时展示当前歌词"
             )
         }
 

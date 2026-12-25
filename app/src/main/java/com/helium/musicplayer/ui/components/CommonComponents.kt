@@ -536,6 +536,7 @@ fun TrackRow(
 fun MiniPlayerBar(
     playbackState: PlaybackUiState,
     style: com.helium.musicplayer.core.model.MiniPlayerStyle = com.helium.musicplayer.core.model.MiniPlayerStyle.FROSTED_GLASS,
+    showLyrics: Boolean = false,
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onToggleStar: (Track) -> Unit,
@@ -552,11 +553,25 @@ fun MiniPlayerBar(
 
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    val reducedMotion = com.helium.musicplayer.ui.theme.rememberReducedMotionEnabled()
     val dragOffsetX = remember { Animatable(0f) }
     var thresholdHapticFired by remember { mutableStateOf(false) }
     var verticalDragTotal by remember { mutableFloatStateOf(0f) }
     val heartScale = remember { Animatable(1f) }
     val shape = RoundedCornerShape(10.dp)
+
+    val activeMiniLyric = remember(
+        showLyrics,
+        playbackState.lyrics,
+        playbackState.positionMs,
+        playbackState.lyricOffsetMs
+    ) {
+        if (!showLyrics) return@remember null
+        val lines = playbackState.lyrics?.syncedLines
+        if (lines.isNullOrEmpty()) return@remember null
+        val adjustedPos = playbackState.positionMs + playbackState.lyricOffsetMs
+        lines.lastOrNull { it.timestampMs <= adjustedPos + 150L }?.text?.takeIf { it.isNotBlank() }
+    }
 
     // Extract cover accent color for ADAPTIVE_GLOW & FROSTED_GLASS ambient tint
     val coverCacheKey = track.coverArtKey?.let { "cover:${track.sourceId}:$it" }
@@ -828,13 +843,41 @@ fun MiniPlayerBar(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(
-                                text = "${displayTrack.artist} · ${displayTrack.album}",
-                                color = subTextColor,
-                                style = SaltTheme.textStyles.sub,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            val fallbackSub = "${displayTrack.artist} · ${displayTrack.album}"
+                            val subtitleText = if (displayTrack.id == track.id && !activeMiniLyric.isNullOrBlank()) {
+                                activeMiniLyric
+                            } else {
+                                fallbackSub
+                            }
+                            val isShowingLyricLine = displayTrack.id == track.id && !activeMiniLyric.isNullOrBlank()
+                            AnimatedContent(
+                                targetState = subtitleText,
+                                transitionSpec = {
+                                    if (reducedMotion) {
+                                        fadeIn(tween(100)) togetherWith fadeOut(tween(80))
+                                    } else {
+                                        (androidx.compose.animation.slideInVertically(tween(180)) { it / 2 } + fadeIn(tween(160)))
+                                            .togetherWith(
+                                                androidx.compose.animation.slideOutVertically(tween(150)) { -it / 2 } + fadeOut(tween(120))
+                                            )
+                                    }
+                                },
+                                label = "miniBarSubtitle"
+                            ) { lineText ->
+                                Text(
+                                    text = lineText,
+                                    color = if (isShowingLyricLine) {
+                                        if (useDarkGlowSurface) Color.White.copy(alpha = 0.90f)
+                                        else SaltTheme.colors.highlight
+                                    } else {
+                                        subTextColor
+                                    },
+                                    style = SaltTheme.textStyles.sub,
+                                    fontWeight = if (isShowingLyricLine) FontWeight.Medium else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }

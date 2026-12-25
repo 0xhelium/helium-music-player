@@ -876,15 +876,19 @@ class PlaybackController(
             if (item.mediaId != track.id) continue
             val newItem = track.toMediaItem()
             if (i != currentIdx) {
-                runCatching { mc.replaceMediaItem(i, newItem) }
+                if (!HeliumPlaybackService.replaceMediaItemDirectly(i, track.id, newItem, preserveCurrentPosition = false)) {
+                    runCatching { mc.replaceMediaItem(i, newItem) }
+                }
             } else if (offlineDeleted || !mc.isPlaying) {
-                val pos = mc.currentPosition.coerceAtLeast(0L)
-                val wasPlaying = mc.playWhenReady
-                runCatching {
-                    mc.replaceMediaItem(i, newItem)
-                    if (offlineDeleted && pos > 0L) {
-                        mc.seekTo(i, pos)
-                        if (wasPlaying) mc.play()
+                if (!HeliumPlaybackService.replaceMediaItemDirectly(i, track.id, newItem, preserveCurrentPosition = offlineDeleted)) {
+                    val pos = mc.currentPosition.coerceAtLeast(0L)
+                    val wasPlaying = mc.playWhenReady
+                    runCatching {
+                        mc.replaceMediaItem(i, newItem)
+                        if (offlineDeleted && pos > 0L) {
+                            mc.seekTo(i, pos)
+                            if (wasPlaying) mc.play()
+                        }
                     }
                 }
             }
@@ -1193,39 +1197,22 @@ class PlaybackController(
         if (!bluetoothLyricsEnabled) return
         val curState = _state.value
         if (!curState.isPlaying) return
+        val track = curState.currentTrack ?: return
         val lines = curState.lyrics?.syncedLines ?: return
         if (lines.isEmpty()) return
         val adjustedPos = positionMs + curState.lyricOffsetMs
         val activeLine = lines.lastOrNull { it.timestampMs <= adjustedPos + 150L }?.text ?: return
         if (activeLine == lastPushedBtLyric) return
         lastPushedBtLyric = activeLine
-        val mc = controller ?: return
-        val currentIdx = mc.currentMediaItemIndex
-        val currentItem = mc.currentMediaItem ?: return
-        val updatedMeta = currentItem.mediaMetadata.buildUpon()
-            .setTitle(activeLine)
-            .build()
-        runCatching {
-            mc.replaceMediaItem(
-                currentIdx,
-                currentItem.buildUpon().setMediaMetadata(updatedMeta).build()
-            )
+        HeliumPlaybackService.updateCurrentMediaItemMetadata(track.id) { existingMeta ->
+            existingMeta.buildUpon().setTitle(activeLine).build()
         }
     }
 
     private fun restoreCurrentTrackMetadataTitle() {
-        val mc = controller ?: return
         val track = _state.value.currentTrack ?: return
-        val currentIdx = mc.currentMediaItemIndex
-        val currentItem = mc.currentMediaItem ?: return
-        val restoredMeta = currentItem.mediaMetadata.buildUpon()
-            .setTitle(track.title)
-            .build()
-        runCatching {
-            mc.replaceMediaItem(
-                currentIdx,
-                currentItem.buildUpon().setMediaMetadata(restoredMeta).build()
-            )
+        HeliumPlaybackService.updateCurrentMediaItemMetadata(track.id) { existingMeta ->
+            existingMeta.buildUpon().setTitle(track.title).build()
         }
     }
 
@@ -1455,19 +1442,11 @@ class PlaybackController(
         scope.launch {
             metadataEnrichmentService?.saveManualCover(trackId, coverUrl, sourceName)
             applyEnrichedCoverToQueue(trackId, coverUrl)
-            // Also update Media3 session artwork for the current item
-            val mc = controller
-            if (mc != null && _state.value.currentTrack?.id == trackId) {
-                val curIdx = mc.currentMediaItemIndex
-                val curItem = mc.currentMediaItem
-                if (curItem != null) {
-                    val uri = runCatching { Uri.parse(coverUrl) }.getOrNull()
-                    val updatedMeta = curItem.mediaMetadata.buildUpon()
-                        .setArtworkUri(uri)
-                        .build()
-                    runCatching {
-                        mc.replaceMediaItem(curIdx, curItem.buildUpon().setMediaMetadata(updatedMeta).build())
-                    }
+            // Also update Media3 session artwork for the current item directly on ExoPlayer
+            if (_state.value.currentTrack?.id == trackId) {
+                val uri = runCatching { Uri.parse(coverUrl) }.getOrNull()
+                HeliumPlaybackService.updateCurrentMediaItemMetadata(trackId) { existingMeta ->
+                    existingMeta.buildUpon().setArtworkUri(uri).build()
                 }
             }
         }
@@ -1613,33 +1592,29 @@ class PlaybackController(
         }
         val mc = controller ?: return
         val track = _state.value.currentTrack ?: return
-        val currentIdx = mc.currentMediaItemIndex
-        val currentItem = mc.currentMediaItem ?: return
+        val shuffleEnabled = mc.shuffleModeEnabled
+        val repeatMode = mc.repeatMode
         val wholeLrc = VivoOriginOsCard.formatLyricsAsLrc(_state.value.lyrics)
-        val updatedExtras = android.os.Bundle().apply {
-            currentItem.mediaMetadata.extras?.let { putAll(it) }
-            if (vivoOriginOsCardEnabled) {
-                VivoOriginOsCard.applyMetadataExtras(this, mc.shuffleModeEnabled, mc.repeatMode)
-                if (!wholeLrc.isNullOrBlank()) {
-                    putString(VivoOriginOsCard.KEY_UCAR_LYRICS_WHOLE, wholeLrc)
+        HeliumPlaybackService.updateCurrentMediaItemMetadata(track.id) { existingMeta ->
+            val updatedExtras = android.os.Bundle().apply {
+                existingMeta.extras?.let { putAll(it) }
+                if (vivoOriginOsCardEnabled) {
+                    VivoOriginOsCard.applyMetadataExtras(this, shuffleEnabled, repeatMode)
+                    if (!wholeLrc.isNullOrBlank()) {
+                        putString(VivoOriginOsCard.KEY_UCAR_LYRICS_WHOLE, wholeLrc)
+                    }
+                } else {
+                    remove(VivoOriginOsCard.KEY_SUPPORT_EVENT)
+                    remove(VivoOriginOsCard.KEY_LOOP_MODE)
+                    remove(VivoOriginOsCard.KEY_UCAR_LYRICS_WHOLE)
                 }
-            } else {
-                remove(VivoOriginOsCard.KEY_SUPPORT_EVENT)
-                remove(VivoOriginOsCard.KEY_LOOP_MODE)
-                remove(VivoOriginOsCard.KEY_UCAR_LYRICS_WHOLE)
             }
-        }
-        val updatedMeta = currentItem.mediaMetadata.buildUpon()
-            .setUserRating(androidx.media3.common.HeartRating(track.isStarred))
-            .setOverallRating(androidx.media3.common.HeartRating(track.isStarred))
-            .setDurationMs(track.durationMs.takeIf { it > 0L })
-            .setExtras(updatedExtras)
-            .build()
-        runCatching {
-            mc.replaceMediaItem(
-                currentIdx,
-                currentItem.buildUpon().setMediaMetadata(updatedMeta).build()
-            )
+            existingMeta.buildUpon()
+                .setUserRating(androidx.media3.common.HeartRating(track.isStarred))
+                .setOverallRating(androidx.media3.common.HeartRating(track.isStarred))
+                .setDurationMs(track.durationMs.takeIf { it > 0L })
+                .setExtras(updatedExtras)
+                .build()
         }
     }
 

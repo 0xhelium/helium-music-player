@@ -421,6 +421,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     onToggleAutoplay = { viewModel.setAutoplayEnabled(it) },
                                     onSelectCrossfadeSec = { viewModel.setCrossfadeDurationSec(it) },
                                     onToggleLyricAlignmentLeft = { viewModel.setLyricAlignmentLeft(it) },
+                                    onToggleMiniPlayerLyrics = { viewModel.setMiniPlayerLyricsEnabled(it) },
                                     onUpdateMetadataEnrich = { en, cov, lyr, art, lrc, itu, mb, dz, wk, customLrc, lfm ->
                                         viewModel.updateMetadataEnrichConfig(
                                             enabled = en,
@@ -641,6 +642,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                         MiniPlayerBar(
                             playbackState = playbackState,
                             style = preferences.miniPlayerStyle,
+                            showLyrics = preferences.miniPlayerLyricsEnabled,
                             onOpenNowPlaying = {
                                 dismissedNowPlayingByGesture = false
                                 showNowPlaying = true

@@ -92,6 +92,86 @@ class HeliumPlaybackService : MediaLibraryService() {
                 }
             }
         }
+
+        /**
+         * Updates metadata of the current MediaItem directly on ExoPlayer's main thread.
+         *
+         * Media3's `MediaController.replaceMediaItem(currentIdx, ...)` runs optimistic masking
+         * (`maskPlayerInfoForRemovedItems`), which under `REPEAT_MODE_ONE` computes no subsequent
+         * window and resets the controller's `currentMediaItemIndex` to 0 (the queue's first track)
+         * while ExoPlayer keeps playing the real track. Updating directly on `session.player` uses
+         * ExoPlayer's in-place `updateMediaSourcesWithMediaItems` fast path with zero index jump.
+         */
+        fun updateCurrentMediaItemMetadata(
+            expectedMediaId: String,
+            transform: (MediaMetadata) -> MediaMetadata
+        ): Boolean {
+            val session = activeSessionRef?.get() ?: return false
+            val apply = {
+                runCatching {
+                    val player = session.player
+                    val curIdx = player.currentMediaItemIndex
+                    val curItem = player.currentMediaItem
+                    if (curItem != null &&
+                        curIdx in 0 until player.mediaItemCount &&
+                        (expectedMediaId.isBlank() || curItem.mediaId == expectedMediaId)
+                    ) {
+                        val updatedMeta = transform(curItem.mediaMetadata)
+                        player.replaceMediaItem(
+                            curIdx,
+                            curItem.buildUpon().setMediaMetadata(updatedMeta).build()
+                        )
+                    }
+                }
+                Unit
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                apply()
+            } else {
+                mainHandler.post(apply)
+            }
+            return true
+        }
+
+        /**
+         * Replaces a MediaItem directly on ExoPlayer (e.g. when offline file or network URI changes),
+         * preserving the active index & playback position if replacing the currently playing item.
+         */
+        fun replaceMediaItemDirectly(
+            index: Int,
+            expectedMediaId: String,
+            newItem: MediaItem,
+            preserveCurrentPosition: Boolean = false
+        ): Boolean {
+            val session = activeSessionRef?.get() ?: return false
+            val apply = {
+                runCatching {
+                    val player = session.player
+                    if (index in 0 until player.mediaItemCount &&
+                        player.getMediaItemAt(index).mediaId == expectedMediaId
+                    ) {
+                        val isCurrent = index == player.currentMediaItemIndex
+                        val savedPos = if (isCurrent && preserveCurrentPosition) player.currentPosition.coerceAtLeast(0L) else -1L
+                        val wasPlaying = isCurrent && player.playWhenReady
+                        player.replaceMediaItem(index, newItem)
+                        if (isCurrent && player.currentMediaItemIndex != index && index in 0 until player.mediaItemCount) {
+                            player.seekTo(index, savedPos.coerceAtLeast(0L))
+                            if (wasPlaying) player.play()
+                        } else if (isCurrent && savedPos > 0L) {
+                            player.seekTo(index, savedPos)
+                            if (wasPlaying) player.play()
+                        }
+                    }
+                }
+                Unit
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                apply()
+            } else {
+                mainHandler.post(apply)
+            }
+            return true
+        }
     }
 
     private var mediaLibrarySession: MediaLibrarySession? = null
@@ -106,7 +186,7 @@ class HeliumPlaybackService : MediaLibraryService() {
         super.onCreate()
         val app = application as HeliumApplication
         val okHttpFactory = OkHttpDataSource.Factory(app.container.httpClient)
-            .setUserAgent("HeliumMusicPlayer/0.9.0")
+            .setUserAgent("HeliumMusicPlayer/0.9.1")
         val upstreamFactory = DefaultDataSource.Factory(this, okHttpFactory)
         val cacheDataSourceFactory = CacheDataSource.Factory()
             .setCache(app.container.audioCacheManager.getOrCreateCache())

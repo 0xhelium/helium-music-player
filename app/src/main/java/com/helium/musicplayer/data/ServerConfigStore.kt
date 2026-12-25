@@ -50,6 +50,7 @@ data class AppPreferences(
     val autoplayEnabled: Boolean = true,
     val crossfadeDurationSec: Int = 0,
     val lyricAlignmentLeft: Boolean = false,
+    val miniPlayerLyricsEnabled: Boolean = true,
     val searchHistory: List<String> = emptyList(),
     val pinnedSearchHistory: List<String> = emptyList(),
     val autoCheckUpdates: Boolean = true,
@@ -112,6 +113,7 @@ class ServerConfigStore(private val context: Context) {
         val AUTOPLAY_ENABLED = booleanPreferencesKey("autoplay_enabled")
         val CROSSFADE_DURATION_SEC = intPreferencesKey("crossfade_duration_sec")
         val LYRIC_ALIGNMENT_LEFT = booleanPreferencesKey("lyric_alignment_left")
+        val MINI_PLAYER_LYRICS = booleanPreferencesKey("mini_player_lyrics")
         val SEARCH_HISTORY_JSON = stringPreferencesKey("search_history_json")
         val PINNED_SEARCH_HISTORY_JSON = stringPreferencesKey("pinned_search_history_json")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
@@ -191,6 +193,7 @@ class ServerConfigStore(private val context: Context) {
             autoplayEnabled = prefs[Keys.AUTOPLAY_ENABLED] ?: true,
             crossfadeDurationSec = (prefs[Keys.CROSSFADE_DURATION_SEC] ?: 0).coerceIn(0, 8),
             lyricAlignmentLeft = prefs[Keys.LYRIC_ALIGNMENT_LEFT] ?: false,
+            miniPlayerLyricsEnabled = prefs[Keys.MINI_PLAYER_LYRICS] ?: true,
             searchHistory = searchHistory,
             pinnedSearchHistory = pinnedSearchHistory,
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
@@ -294,6 +297,10 @@ class ServerConfigStore(private val context: Context) {
 
     suspend fun setLyricAlignmentLeft(leftAligned: Boolean) {
         context.heliumDataStore.edit { it[Keys.LYRIC_ALIGNMENT_LEFT] = leftAligned }
+    }
+
+    suspend fun setMiniPlayerLyricsEnabled(enabled: Boolean) {
+        context.heliumDataStore.edit { it[Keys.MINI_PLAYER_LYRICS] = enabled }
     }
 
     suspend fun setAutoCheckUpdates(enabled: Boolean) {
