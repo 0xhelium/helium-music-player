@@ -683,10 +683,9 @@ class MetadataEnrichmentService(
                             if (seen.add(pic)) {
                                 results += CoverCandidate(
                                     url = pic,
-                                    sourceName = "Deezer",
-                                    title = item.name.ifBlank { clean },
-                                    artist = "歌手头像",
-                                    resolutionHint = "1000×1000"
+                                    title = item.name?.takeIf { it.isNotBlank() } ?: clean,
+                                    subtitle = "歌手头像 · 1000×1000",
+                                    sourceName = "Deezer"
                                 )
                             }
                         }
@@ -700,10 +699,9 @@ class MetadataEnrichmentService(
                 if (seen.add(thumb)) {
                     results += CoverCandidate(
                         url = thumb,
-                        sourceName = "Wikipedia",
                         title = clean,
-                        artist = "维基百科词条图",
-                        resolutionHint = "Wiki"
+                        subtitle = "维基百科词条图",
+                        sourceName = "Wikipedia"
                     )
                 }
             }
@@ -728,10 +726,9 @@ class MetadataEnrichmentService(
                             if (seen.add(hiRes)) {
                                 results += CoverCandidate(
                                     url = hiRes,
-                                    sourceName = "iTunes",
                                     title = item.collectionName?.takeIf { it.isNotBlank() } ?: clean,
-                                    artist = item.artistName?.takeIf { it.isNotBlank() } ?: clean,
-                                    resolutionHint = "600×600"
+                                    subtitle = item.artistName?.takeIf { it.isNotBlank() } ?: clean,
+                                    sourceName = "iTunes"
                                 )
                             }
                         }
