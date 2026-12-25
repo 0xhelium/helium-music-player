@@ -150,6 +150,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
     val cachedTrackIds by viewModel.cachedTrackIds.collectAsStateWithLifecycle()
     val recentPlaySources by viewModel.recentPlaySources.collectAsStateWithLifecycle()
     val recentPlayHistory by viewModel.recentPlayHistory.collectAsStateWithLifecycle()
+    val activeMixKind by viewModel.activeMixKind.collectAsStateWithLifecycle()
     val isOfflineOrDisconnected = preferences.offlineModeEnabled || !networkStatus.isOnline
 
     val mainPagerState = rememberPagerState(initialPage = 0, pageCount = { MainTab.entries.size })
@@ -613,6 +614,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                         aiInsightState = aiInsightState,
                                         serverHealthMap = serverHealthMap,
                                         isNetworkOnline = networkStatus.isOnline,
+                                        activeMixKind = activeMixKind,
                                         currentTrackId = playbackState.currentTrack?.id,
                                         isPlaying = playbackState.isPlaying,
                                         onOpenSearch = { openSearch() },
@@ -709,6 +711,9 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                         playlists = libraryState.playlists,
                                         writableSources = viewModel.getWritablePlaylistSources(),
                                         hasDeepSeekConfigured = preferences.hasDeepSeekConfigured,
+                                        activeMixKind = activeMixKind,
+                                        isPlaying = playbackState.isPlaying,
+                                        hasActiveTrack = playbackState.currentTrack != null,
                                         onOpenSearch = { openSearch() },
                                         onOpenPlaylist = { playlist ->
                                             viewModel.openPlaylist(playlist)
@@ -995,7 +1000,10 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                     },
                     onClearUpcomingQueue = { viewModel.playbackController.clearUpcomingQueue() },
                     onSaveQueueAsPlaylist = { tracks -> viewModel.saveQueueAsPlaylist(tracks) },
-                    onClearQueue = { viewModel.playbackController.clearQueue() },
+                    onClearQueue = {
+                        viewModel.clearActiveMixState()
+                        viewModel.playbackController.clearQueue()
+                    },
                     onSetSleepTimerMinutes = { mins -> viewModel.playbackController.setSleepTimerMinutes(mins) },
                     onSetSleepAfterCurrentTrack = { viewModel.playbackController.setSleepAfterCurrentTrack() },
                     onSetSleepAfterTracks = { count -> viewModel.playbackController.setSleepAfterTracks(count) },

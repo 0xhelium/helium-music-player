@@ -1064,6 +1064,7 @@ fun SettingsScreen(
                                         val swatchShape = corners.smallShape
                                         Row(
                                             modifier = Modifier
+                                                .bouncyClickable { onSelectColorTheme(palette) }
                                                 .clip(swatchShape)
                                                 .background(
                                                     if (selected) swatchColor.copy(alpha = 0.16f)
@@ -1074,7 +1075,6 @@ fun SettingsScreen(
                                                     color = if (selected) swatchColor else SaltTheme.colors.stroke,
                                                     shape = swatchShape
                                                 )
-                                                .bouncyClickable { onSelectColorTheme(palette) }
                                                 .padding(horizontal = 10.dp, vertical = 7.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1808,7 +1808,7 @@ private fun SettingsOverviewRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .bouncyClickable(pressedScale = 0.985f, onClick = onClick)
+            .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

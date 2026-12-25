@@ -61,11 +61,14 @@ object MotionTokens {
 
 /**
  * Reusable tactile press-scale modifier giving cards, chips, and action buttons
- * physical spring bounce on press/release while automatically honoring reduced motion.
+ * physical spring bounce + subtle opacity feedback on press/release without a harsh
+ * gray overlay mask. Place BEFORE `.clip(...)` / `.background(...)` so the entire card
+ * (background, border, and content) scales together as one solid surface with zero white rim.
  */
 fun Modifier.bouncyClickable(
     enabled: Boolean = true,
     pressedScale: Float = 0.965f,
+    pressedAlpha: Float = 0.88f,
     onClick: () -> Unit
 ): Modifier = composed {
     val reducedMotion = rememberReducedMotionEnabled()
@@ -76,15 +79,21 @@ fun Modifier.bouncyClickable(
         animationSpec = if (reducedMotion) tween(0) else MotionTokens.tactileSpring(),
         label = "bouncyPressScale"
     )
+    val alpha by animateFloatAsState(
+        targetValue = if (enabled && isPressed) pressedAlpha else 1f,
+        animationSpec = tween(90),
+        label = "bouncyPressAlpha"
+    )
     this
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
+            this.alpha = alpha
         }
         .clickable(
             enabled = enabled,
             interactionSource = interactionSource,
-            indication = androidx.compose.foundation.LocalIndication.current,
+            indication = null,
             onClick = onClick
         )
 }

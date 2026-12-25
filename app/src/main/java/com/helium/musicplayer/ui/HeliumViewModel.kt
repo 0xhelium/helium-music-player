@@ -177,6 +177,9 @@ class HeliumViewModel(
     private val _cachedTrackIds = MutableStateFlow<Set<String>>(emptySet())
     val cachedTrackIds: StateFlow<Set<String>> = _cachedTrackIds.asStateFlow()
 
+    private val _activeMixKind = MutableStateFlow<com.helium.musicplayer.data.MixKind?>(null)
+    val activeMixKind: StateFlow<com.helium.musicplayer.data.MixKind?> = _activeMixKind.asStateFlow()
+
     private var latencyProbeJob: Job? = null
 
     val homeDashboardState: StateFlow<com.helium.musicplayer.ui.screens.HomeDashboardUiState> =
@@ -379,6 +382,7 @@ class HeliumViewModel(
         if (mixTracks.isEmpty()) {
             showBanner("当前曲库暂无可采样的歌曲")
         } else {
+            _activeMixKind.value = kind
             playbackController.playQueue(mixTracks, 0)
             recordRecentSource(
                 sourceKey = "mix:${kind.name}",
@@ -411,6 +415,7 @@ class HeliumViewModel(
                 showBanner("当前曲库暂无相似歌曲可开混音")
                 return@launch
             }
+            _activeMixKind.value = null
             playbackController.playQueue(queue, 0)
             recordRecentSource(
                 sourceKey = "mix_track:${seedTrack.id}",
@@ -448,6 +453,7 @@ class HeliumViewModel(
                 offlineModeEnabled = prefs.offlineModeEnabled
             )
             val mixed = (artistTracks.take(20) + similar.take(10)).distinctBy { it.id }
+            _activeMixKind.value = null
             playbackController.playQueue(mixed, 0)
             val avatar = artistAvatarMap.value[cleanName.lowercase()] ?: seed.coverArtUrl
             recordRecentSource(
@@ -1359,7 +1365,12 @@ class HeliumViewModel(
     }
 
     fun playTracks(tracks: List<Track>, startIndex: Int = 0) {
+        _activeMixKind.value = null
         playbackController.playQueue(tracks, startIndex)
+    }
+
+    fun clearActiveMixState() {
+        _activeMixKind.value = null
     }
 
     fun playNext(track: Track) {

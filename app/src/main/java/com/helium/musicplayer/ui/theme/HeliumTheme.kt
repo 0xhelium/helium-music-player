@@ -1,7 +1,9 @@
 package com.helium.musicplayer.ui.theme
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -114,8 +116,14 @@ fun HeliumTheme(
         SaltTheme(
             configs = saltConfigs,
             dynamicColors = dynamicColors,
-            shapes = saltShapes,
-            content = content
-        )
+            shapes = saltShapes
+        ) {
+            // Replace Salt's flat semi-transparent gray press overlay with crisp shape-clipped ripple
+            // so rounded cards and pills never show muddy gray blocks or white rim artifacts.
+            val cleanRipple = remember { ripple(bounded = true) }
+            CompositionLocalProvider(LocalIndication provides cleanRipple) {
+                content()
+            }
+        }
     }
 }

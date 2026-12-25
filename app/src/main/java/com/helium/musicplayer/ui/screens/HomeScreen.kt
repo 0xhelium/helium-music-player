@@ -109,6 +109,7 @@ fun HomeScreen(
     aiInsightState: com.helium.musicplayer.ui.AiInsightUiState,
     serverHealthMap: Map<String, ServerHealthInfo> = emptyMap(),
     isNetworkOnline: Boolean = true,
+    activeMixKind: MixKind? = null,
     currentTrackId: String?,
     isPlaying: Boolean = false,
     onOpenSearch: () -> Unit,
@@ -226,12 +227,12 @@ fun HomeScreen(
                 }
                 Row(
                     modifier = Modifier
-                        .clip(pillShape)
-                        .background(statusBg)
                         .bouncyClickable(pressedScale = 0.94f) {
                             onProbeLatency()
                             showConnectionSheet = true
                         }
+                        .clip(pillShape)
+                        .background(statusBg)
                         .padding(horizontal = 9.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -358,10 +359,10 @@ fun HomeScreen(
                             item {
                                 Row(
                                     modifier = Modifier
-                                        .clip(pillShape)
-                                        .background(SaltTheme.colors.highlight.copy(alpha = 0.14f))
-                                        .border(1.dp, SaltTheme.colors.highlight.copy(alpha = 0.6f), pillShape)
                                         .bouncyClickable(onClick = onOpenAiPlaylist)
+                                        .clip(pillShape)
+                                        .background(SaltTheme.colors.subBackground)
+                                        .border(Dp.Hairline, SaltTheme.colors.stroke, pillShape)
                                         .padding(horizontal = 10.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -370,21 +371,21 @@ fun HomeScreen(
                                         modifier = Modifier
                                             .size(28.dp)
                                             .clip(CircleShape)
-                                            .background(SaltTheme.colors.highlight),
+                                            .background(Color(0xFF7C3AED)),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.AutoAwesome,
                                             contentDescription = null,
-                                            tint = SaltTheme.colors.onHighlight,
+                                            tint = Color.White,
                                             modifier = Modifier.size(16.dp)
                                         )
                                     }
                                     Text(
                                         text = "AI 歌单",
-                                        fontWeight = FontWeight.Bold,
+                                        fontWeight = FontWeight.Medium,
                                         fontSize = 13.sp,
-                                        color = SaltTheme.colors.highlight
+                                        color = SaltTheme.colors.text
                                     )
                                 }
                             }
@@ -395,12 +396,20 @@ fun HomeScreen(
                                 Triple(MixKind.RANDOM_ROAM, Icons.Rounded.Shuffle, Color(0xFF5D6B9E))
                             )
                             items(itemsData) { (kind, icon, color) ->
+                                val isActiveMix = activeMixKind == kind && currentTrackId != null
                                 Row(
                                     modifier = Modifier
-                                        .clip(pillShape)
-                                        .background(SaltTheme.colors.subBackground)
-                                        .border(Dp.Hairline, SaltTheme.colors.stroke, pillShape)
                                         .bouncyClickable { onPlayMix(kind) }
+                                        .clip(pillShape)
+                                        .background(
+                                            if (isActiveMix) SaltTheme.colors.highlight.copy(alpha = 0.10f)
+                                            else SaltTheme.colors.subBackground
+                                        )
+                                        .border(
+                                            width = if (isActiveMix) 1.2.dp else Dp.Hairline,
+                                            color = if (isActiveMix) SaltTheme.colors.highlight else SaltTheme.colors.stroke,
+                                            shape = pillShape
+                                        )
                                         .padding(horizontal = 10.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -421,9 +430,17 @@ fun HomeScreen(
                                     }
                                     Text(
                                         text = kind.title,
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 13.sp
+                                        fontWeight = if (isActiveMix) FontWeight.Bold else FontWeight.Medium,
+                                        fontSize = 13.sp,
+                                        color = if (isActiveMix) SaltTheme.colors.highlight else SaltTheme.colors.text
                                     )
+                                    if (isActiveMix) {
+                                        com.helium.musicplayer.ui.components.AnimatedPlayingIndicator(
+                                            isPlaying = isPlaying,
+                                            tint = SaltTheme.colors.highlight,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -818,9 +835,9 @@ private fun HeroStatBlock(
     val corners = LocalHeliumCorners.current
     Column(
         modifier = modifier
+            .bouncyClickable(onClick = onClick)
             .clip(corners.smallShape)
             .background(Color.White.copy(alpha = 0.94f))
-            .bouncyClickable(onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 8.dp)
     ) {
         Text(
@@ -902,10 +919,10 @@ private fun RediscoveryCard(
     val muted = count == 0
     Column(
         modifier = modifier
+            .bouncyClickable(onClick = onOpen)
             .clip(shape)
             .background(SaltTheme.colors.subBackground.copy(alpha = if (muted) 0.72f else 1f))
             .border(Dp.Hairline, SaltTheme.colors.stroke, shape)
-            .bouncyClickable(onClick = onOpen)
             .padding(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -997,10 +1014,10 @@ private fun RecentShortcutCard(
     val shape = corners.cardShape
     Row(
         modifier = modifier
+            .bouncyClickable(onClick = onClick)
             .clip(shape)
             .background(SaltTheme.colors.subBackground)
             .border(Dp.Hairline, SaltTheme.colors.stroke, shape)
-            .bouncyClickable(onClick = onClick)
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

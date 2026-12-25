@@ -632,9 +632,9 @@ private fun RecentSourceGridCard(
                     .align(Alignment.BottomEnd)
                     .padding(6.dp)
                     .size(30.dp)
+                    .bouncyClickable(pressedScale = 0.90f, onClick = item.onQuickPlay)
                     .clip(CircleShape)
-                    .background(SaltTheme.colors.highlight.copy(alpha = 0.94f))
-                    .bouncyClickable(pressedScale = 0.90f, onClick = item.onQuickPlay),
+                    .background(SaltTheme.colors.highlight.copy(alpha = 0.94f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(

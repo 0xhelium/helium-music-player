@@ -278,12 +278,12 @@ fun ConnectionStatusSheet(
                     val canSync = !offlineModeEnabled && !isSyncing
                     Box(
                         modifier = Modifier
+                            .bouncyClickable(enabled = canSync, onClick = onSyncNow)
                             .clip(corners.pillShape)
                             .background(
                                 if (canSync) SaltTheme.colors.highlight
                                 else SaltTheme.colors.subText.copy(alpha = 0.18f)
                             )
-                            .bouncyClickable(enabled = canSync, onClick = onSyncNow)
                             .padding(horizontal = 14.dp, vertical = 8.dp),
                         contentAlignment = Alignment.Center
                     ) {

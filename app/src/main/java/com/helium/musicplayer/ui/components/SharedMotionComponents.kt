@@ -633,9 +633,9 @@ private fun SheetActionTile(
     val corners = LocalHeliumCorners.current
     Column(
         modifier = modifier
+            .bouncyClickable(onClick = onClick)
             .clip(corners.cardShape)
             .background(SaltTheme.colors.background)
-            .bouncyClickable(onClick = onClick)
             .padding(vertical = 12.dp, horizontal = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(5.dp)
