@@ -254,28 +254,46 @@ class HeliumViewModel(
 
     /**
      * Reactive map of lowercase artist name -> best available avatar URL.
-     * Priority: 1) Room enriched portrait (Deezer/Wikipedia/Last.fm), 2) source coverArtUrl, 3) artist's album/track cover fallback.
+     * Priority (highest wins):
+     * 1) Manual user override (`sourceName == "手动替换"`),
+     * 2) Artist's own server coverArtUrl (never overwritten by auto-fetched Deezer/Wiki photos!),
+     * 3) Auto-enriched Room portrait (only when artist has no built-in cover),
+     * 4) Artist's album cover fallback -> track cover fallback.
      */
     val artistAvatarMap: StateFlow<Map<String, String>> =
         kotlinx.coroutines.flow.combine(_libraryState, allArtistMetadataEntities) { lib, enrichedList ->
             val map = LinkedHashMap<String, String>()
-            // Lowest priority first: track covers -> album covers -> artist source covers -> enriched portraits
+            // 1. Track covers (lowest)
             lib.tracks.forEach { track ->
                 val url = track.coverArtUrl?.takeIf { it.isNotBlank() } ?: return@forEach
                 val key = track.artist.trim().lowercase()
                 if (key.isNotBlank()) map.putIfAbsent(key, url)
             }
+            // 2. Album covers
             lib.albums.forEach { album ->
                 val url = album.coverArtUrl?.takeIf { it.isNotBlank() } ?: return@forEach
                 val key = album.artist.trim().lowercase()
                 if (key.isNotBlank()) map[key] = url
             }
+            // 3. Auto-enriched portraits (only apply before artist's own server cover)
+            enrichedList.forEach { entity ->
+                if (entity.sourceName == com.helium.musicplayer.data.metadata.MetadataEnrichmentService.MANUAL_SOURCE_NAME) {
+                    return@forEach
+                }
+                val url = entity.avatarUrl?.takeIf { it.isNotBlank() } ?: return@forEach
+                map[entity.artistKey] = url
+            }
+            // 4. Artist's own built-in coverArtUrl (always beats auto-enriched network avatars)
             lib.artists.forEach { artist ->
                 val url = artist.coverArtUrl?.takeIf { it.isNotBlank() } ?: return@forEach
                 val key = artist.name.trim().lowercase()
                 if (key.isNotBlank()) map[key] = url
             }
+            // 5. Explicit manual user override (highest priority)
             enrichedList.forEach { entity ->
+                if (entity.sourceName != com.helium.musicplayer.data.metadata.MetadataEnrichmentService.MANUAL_SOURCE_NAME) {
+                    return@forEach
+                }
                 val url = entity.avatarUrl?.takeIf { it.isNotBlank() } ?: return@forEach
                 map[entity.artistKey] = url
             }
@@ -967,7 +985,13 @@ class HeliumViewModel(
             }
         }
         artistEnrichJob = viewModelScope.launch {
-            val info = metadataEnrichmentService.fetchArtistInfo(artist.name, preferences.value, forceRefresh = false)
+            val hasBuiltInCover = !artist.coverArtUrl.isNullOrBlank()
+            val info = metadataEnrichmentService.fetchArtistInfo(
+                artistName = artist.name,
+                prefs = preferences.value,
+                forceRefresh = false,
+                skipAvatarFetch = hasBuiltInCover
+            )
             _artistDetail.update { state ->
                 if (state.artist?.id == artist.id) {
                     state.copy(enrichment = info, isLoadingEnrichment = false)
@@ -1001,6 +1025,8 @@ class HeliumViewModel(
     }
 
     fun ensureArtistAvatarEnriched(artist: Artist) {
+        // Never overwrite or hit the network for artists that already have their own cover image.
+        if (!artist.coverArtUrl.isNullOrBlank()) return
         val prefs = preferences.value
         if (!prefs.metadataEnrichEnabled || !prefs.enrichArtistInfoEnabled || prefs.offlineModeEnabled) return
         val key = artist.name.trim().lowercase()
@@ -1010,7 +1036,12 @@ class HeliumViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             artistAvatarSemaphore.acquire()
             try {
-                metadataEnrichmentService.fetchArtistInfo(artist.name, prefs, forceRefresh = false)
+                metadataEnrichmentService.fetchArtistInfo(
+                    artistName = artist.name,
+                    prefs = prefs,
+                    forceRefresh = false,
+                    skipAvatarFetch = false
+                )
             } finally {
                 artistAvatarSemaphore.release()
             }
@@ -1019,15 +1050,53 @@ class HeliumViewModel(
 
     fun refreshCurrentArtistInfo() {
         val artist = _artistDetail.value.artist ?: return
+        val hasBuiltInCover = !artist.coverArtUrl.isNullOrBlank()
         viewModelScope.launch {
             _artistDetail.update { it.copy(isLoadingEnrichment = true) }
-            val info = metadataEnrichmentService.fetchArtistInfo(artist.name, preferences.value, forceRefresh = true)
+            val info = metadataEnrichmentService.fetchArtistInfo(
+                artistName = artist.name,
+                prefs = preferences.value,
+                forceRefresh = true,
+                skipAvatarFetch = hasBuiltInCover
+            )
             _artistDetail.update { state ->
                 if (state.artist?.id == artist.id) {
                     state.copy(enrichment = info, isLoadingEnrichment = false)
                 } else state
             }
-            showBanner(if (info != null) "已从公开接口补全歌手简介与头像" else "暂未匹配到歌手公开资料")
+            showBanner(
+                if (info != null) {
+                    if (hasBuiltInCover) "已补全歌手简介（保留原有歌手封面）" else "已从公开接口补全歌手简介与头像"
+                } else "暂未匹配到歌手公开资料"
+            )
+        }
+    }
+
+    suspend fun searchArtistAvatarCandidates(queryName: String): List<com.helium.musicplayer.data.metadata.CoverCandidate> {
+        return metadataEnrichmentService.searchArtistAvatarCandidates(queryName, preferences.value)
+    }
+
+    fun applyManualArtistAvatar(artistName: String, avatarUrl: String, sourceLabel: String = "手动替换") {
+        viewModelScope.launch {
+            val updated = metadataEnrichmentService.saveManualArtistAvatar(artistName, avatarUrl)
+            _artistDetail.update { state ->
+                if (state.artist?.name.equals(artistName, ignoreCase = true)) {
+                    state.copy(enrichment = updated)
+                } else state
+            }
+            showBanner("已更换「$artistName」的头像（$sourceLabel）")
+        }
+    }
+
+    fun resetArtistAvatar(artistName: String) {
+        viewModelScope.launch {
+            val updated = metadataEnrichmentService.clearArtistAvatar(artistName)
+            _artistDetail.update { state ->
+                if (state.artist?.name.equals(artistName, ignoreCase = true)) {
+                    state.copy(enrichment = updated)
+                } else state
+            }
+            showBanner("已恢复「$artistName」的默认封面")
         }
     }
 

@@ -8,23 +8,34 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.helium.musicplayer.core.model.Album
+import com.helium.musicplayer.core.model.Artist
 import com.helium.musicplayer.core.model.Playlist
 import com.helium.musicplayer.core.model.SourceType
 import com.helium.musicplayer.core.model.Track
@@ -229,15 +241,20 @@ fun AlbumDetailScreen(
     }
 }
 
-@OptIn(UnstableSaltUiApi::class)
+@OptIn(UnstableSaltUiApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun ArtistDetailScreen(
     state: ArtistDetailUiState,
     onBack: () -> Unit,
     onOpenAlbum: (Album) -> Unit,
     onRefreshArtistInfo: () -> Unit = {},
+    onSearchAvatarCandidates: suspend (String) -> List<com.helium.musicplayer.data.metadata.CoverCandidate> = { emptyList() },
+    onApplyManualAvatar: (artistName: String, avatarUrl: String, sourceLabel: String) -> Unit = { _, _, _ -> },
+    onResetAvatar: (artistName: String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    var showAvatarPicker by remember { mutableStateOf(false) }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -261,14 +278,18 @@ fun ArtistDetailScreen(
             if (artist != null) {
                 item {
                     val enrichment = state.enrichment
-                    val avatarUrl = enrichment?.avatarUrl?.takeIf { it.isNotBlank() }
+                    val isManualOverride = enrichment?.sourceName == com.helium.musicplayer.data.metadata.MetadataEnrichmentService.MANUAL_SOURCE_NAME
+                    // Priority: 1) Manual override -> 2) Artist's own server cover -> 3) Auto-enriched -> 4) Album cover
+                    val avatarUrl = (if (isManualOverride) enrichment?.avatarUrl?.takeIf { it.isNotBlank() } else null)
                         ?: artist.coverArtUrl?.takeIf { it.isNotBlank() }
+                        ?: enrichment?.avatarUrl?.takeIf { it.isNotBlank() }
                         ?: state.albums.firstOrNull { !it.coverArtUrl.isNullOrBlank() }?.coverArtUrl
+                    val corners = com.helium.musicplayer.ui.theme.LocalHeliumCorners.current
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 6.dp)
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(corners.cardShape)
                             .background(SaltTheme.colors.subBackground)
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -278,12 +299,20 @@ fun ArtistDetailScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            CoverArt(
-                                url = avatarUrl,
-                                contentDescription = artist.name,
-                                cornerRadius = 8.dp,
-                                modifier = Modifier.size(64.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(corners.cardShape)
+                                    .clickable { showAvatarPicker = true }
+                            ) {
+                                CoverArt(
+                                    url = avatarUrl,
+                                    cacheKey = avatarUrl?.let { "artist_detail:${artist.name.trim().lowercase()}:$it" },
+                                    contentDescription = artist.name,
+                                    cornerRadius = corners.medium,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = artist.name,
@@ -295,23 +324,43 @@ fun ArtistDetailScreen(
                                 Text(
                                     text = buildString {
                                         append("${state.albums.size} 张专辑")
-                                        enrichment?.sourceName?.let { append(" · 元数据来源：$it") }
+                                        when {
+                                            isManualOverride -> append(" · 头像：手动替换")
+                                            !artist.coverArtUrl.isNullOrBlank() -> append(" · 头像：曲库原图")
+                                            !enrichment?.sourceName.isNullOrBlank() -> append(" · 来源：${enrichment?.sourceName}")
+                                        }
                                     },
                                     color = SaltTheme.colors.subText,
                                     fontSize = 11.sp
                                 )
                             }
-                            Text(
-                                text = if (state.isLoadingEnrichment) "匹配中..." else "补全简介",
-                                color = SaltTheme.colors.highlight,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(SaltTheme.colors.highlight.copy(alpha = 0.14f))
-                                    .clickable(enabled = !state.isLoadingEnrichment, onClick = onRefreshArtistInfo)
-                                    .padding(horizontal = 8.dp, vertical = 5.dp)
-                            )
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalAlignment = Alignment.End
+                            ) {
+                                Text(
+                                    text = "更换头像",
+                                    color = SaltTheme.colors.text,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clip(corners.smallShape)
+                                        .background(SaltTheme.colors.background)
+                                        .clickable { showAvatarPicker = true }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                                Text(
+                                    text = if (state.isLoadingEnrichment) "匹配中..." else "补全简介",
+                                    color = SaltTheme.colors.highlight,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(corners.smallShape)
+                                        .background(SaltTheme.colors.highlight.copy(alpha = 0.14f))
+                                        .clickable(enabled = !state.isLoadingEnrichment, onClick = onRefreshArtistInfo)
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
                         }
                         enrichment?.bio?.takeIf { it.isNotBlank() }?.let { bio ->
                             Text(
@@ -366,6 +415,254 @@ fun ArtistDetailScreen(
                         ItemDivider(startIndent = 78.dp)
                     }
                 }
+            }
+        }
+    }
+
+    val artistForSheet = state.artist
+    if (showAvatarPicker && artistForSheet != null) {
+        ArtistAvatarPickerSheet(
+            artist = artistForSheet,
+            albums = state.albums,
+            hasCustomOrNetworkAvatar = !state.enrichment?.avatarUrl.isNullOrBlank(),
+            onSearchCandidates = onSearchAvatarCandidates,
+            onSelectAvatar = { url, label ->
+                onApplyManualAvatar(artistForSheet.name, url, label)
+                showAvatarPicker = false
+            },
+            onResetToDefault = {
+                onResetAvatar(artistForSheet.name)
+                showAvatarPicker = false
+            },
+            onDismiss = { showAvatarPicker = false }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, UnstableSaltUiApi::class)
+@Composable
+private fun ArtistAvatarPickerSheet(
+    artist: Artist,
+    albums: List<Album>,
+    hasCustomOrNetworkAvatar: Boolean,
+    onSearchCandidates: suspend (String) -> List<com.helium.musicplayer.data.metadata.CoverCandidate>,
+    onSelectAvatar: (url: String, sourceLabel: String) -> Unit,
+    onResetToDefault: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val corners = com.helium.musicplayer.ui.theme.LocalHeliumCorners.current
+    val scope = rememberCoroutineScope()
+    var queryText by remember(artist.name) { mutableStateOf(artist.name) }
+    var customUrlText by remember { mutableStateOf("") }
+    var candidates by remember { mutableStateOf<List<com.helium.musicplayer.data.metadata.CoverCandidate>>(emptyList()) }
+    var isSearching by remember { mutableStateOf(false) }
+    var searchedOnce by remember { mutableStateOf(false) }
+
+    val albumCovers = remember(albums, artist.coverArtUrl) {
+        buildList {
+            artist.coverArtUrl?.takeIf { it.isNotBlank() }?.let {
+                add(Triple(it, "曲库原图", artist.name))
+            }
+            albums.forEach { al ->
+                val url = al.coverArtUrl?.takeIf { it.isNotBlank() } ?: return@forEach
+                if (none { it.first == url }) {
+                    add(Triple(url, "专辑封面", al.title))
+                }
+            }
+        }
+    }
+
+    fun runSearch() {
+        val q = queryText.trim()
+        if (q.isEmpty() || isSearching) return
+        scope.launch {
+            isSearching = true
+            candidates = runCatching { onSearchCandidates(q) }.getOrDefault(emptyList())
+            isSearching = false
+            searchedOnce = true
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = SaltTheme.colors.subBackground,
+        shape = corners.sheetShape
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 26.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "更换「${artist.name}」头像",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (hasCustomOrNetworkAvatar) {
+                    Text(
+                        text = "恢复默认原图",
+                        color = SaltTheme.colors.highlight,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(corners.smallShape)
+                            .background(SaltTheme.colors.highlight.copy(alpha = 0.14f))
+                            .clickable(onClick = onResetToDefault)
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
+            if (albumCovers.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "从曲库已有封面挑选（不联网、零误差）",
+                        color = SaltTheme.colors.subText,
+                        fontSize = 12.sp
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(albumCovers, key = { it.first }) { (url, label, title) ->
+                            Column(
+                                modifier = Modifier
+                                    .width(74.dp)
+                                    .clip(corners.cardShape)
+                                    .clickable { onSelectAvatar(url, label) },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                CoverArt(
+                                    url = url,
+                                    contentDescription = title,
+                                    cornerRadius = corners.medium,
+                                    modifier = Modifier.size(72.dp)
+                                )
+                                Text(
+                                    text = title,
+                                    fontSize = 10.sp,
+                                    color = SaltTheme.colors.subText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "搜索网络候选头像（可改关键词提高准确度）",
+                    color = SaltTheme.colors.subText,
+                    fontSize = 12.sp
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        ItemEdit(
+                            text = queryText,
+                            onChange = { queryText = it },
+                            hint = "输入歌手名或英文名"
+                        )
+                    }
+                    Button(
+                        onClick = { runSearch() },
+                        text = if (isSearching) "搜索中" else "搜索",
+                        type = ButtonType.Highlight
+                    )
+                }
+
+                if (isSearching) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 18.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(24.dp),
+                            strokeWidth = 2.dp,
+                            color = SaltTheme.colors.highlight
+                        )
+                    }
+                } else if (candidates.isNotEmpty()) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(candidates, key = { it.url }) { cand ->
+                            Column(
+                                modifier = Modifier
+                                    .clip(corners.cardShape)
+                                    .clickable { onSelectAvatar(cand.url, cand.sourceName) },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                CoverArt(
+                                    url = cand.url,
+                                    contentDescription = cand.title,
+                                    cornerRadius = corners.medium,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(1f)
+                                )
+                                Text(
+                                    text = "${cand.sourceName} · ${cand.title}",
+                                    color = SaltTheme.colors.subText,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                } else if (searchedOnce) {
+                    Text(
+                        text = "未搜到候选图片，可尝试修改关键词或粘贴自定义图片链接",
+                        color = SaltTheme.colors.subText,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    ItemEdit(
+                        text = customUrlText,
+                        onChange = { customUrlText = it },
+                        hint = "或粘贴任意图片直链 https://..."
+                    )
+                }
+                Button(
+                    onClick = {
+                        val u = customUrlText.trim()
+                        if (u.startsWith("http://") || u.startsWith("https://")) {
+                            onSelectAvatar(u, "自定义链接")
+                        }
+                    },
+                    text = "应用",
+                    type = ButtonType.Sub
+                )
             }
         }
     }

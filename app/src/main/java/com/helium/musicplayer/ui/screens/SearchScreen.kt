@@ -1,8 +1,10 @@
 package com.helium.musicplayer.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -292,38 +294,29 @@ fun SearchScreen(
             }
 
             state.query.isBlank() -> {
-                val combinedHistory = remember(pinnedHistory, searchHistory) {
-                    val pinnedSet = pinnedHistory.map { it.lowercase() }.toSet()
-                    pinnedHistory to searchHistory.filterNot { it.lowercase() in pinnedSet }
+                val recent = remember(pinnedHistory, searchHistory) {
+                    val merged = LinkedHashMap<String, String>()
+                    (searchHistory + pinnedHistory).forEach { kw ->
+                        val clean = kw.trim()
+                        if (clean.isNotEmpty()) merged.putIfAbsent(clean.lowercase(), clean)
+                    }
+                    merged.values.toList()
                 }
-                val (pinned, recent) = combinedHistory
-                if (pinned.isNotEmpty() || recent.isNotEmpty()) {
+                if (recent.isNotEmpty()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        if (pinned.isNotEmpty()) {
-                            Text(
-                                text = "已置顶搜索",
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp,
-                                color = SaltTheme.colors.highlight
-                            )
-                            HistoryChipsFlow(
-                                items = pinned,
-                                isPinnedList = true,
-                                onSelect = onQueryChange,
-                                onTogglePin = onTogglePinHistory,
-                                onRemove = onTogglePinHistory
-                            )
-                        }
-                        if (recent.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
                                     text = "最近搜索",
@@ -331,22 +324,25 @@ fun SearchScreen(
                                     fontSize = 14.sp
                                 )
                                 Text(
-                                    text = "清空记录",
+                                    text = "长按单条可删除",
                                     color = SaltTheme.colors.subText,
-                                    fontSize = 12.sp,
-                                    modifier = Modifier
-                                        .clickable(onClick = onClearHistory)
-                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                    fontSize = 11.sp
                                 )
                             }
-                            HistoryChipsFlow(
-                                items = recent,
-                                isPinnedList = false,
-                                onSelect = onQueryChange,
-                                onTogglePin = onTogglePinHistory,
-                                onRemove = onRemoveHistory
+                            Text(
+                                text = "清空记录",
+                                color = SaltTheme.colors.subText,
+                                fontSize = 12.sp,
+                                modifier = Modifier
+                                    .clickable(onClick = onClearHistory)
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
                             )
                         }
+                        HistoryChipsFlow(
+                            items = recent,
+                            onSelect = onQueryChange,
+                            onRemove = onRemoveHistory
+                        )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = if (isOffline) {
@@ -598,16 +594,16 @@ fun SearchScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun HistoryChipsFlow(
     items: List<String>,
-    isPinnedList: Boolean,
     onSelect: (String) -> Unit,
-    onTogglePin: (String) -> Unit,
     onRemove: (String) -> Unit
 ) {
-    val chipShape = RoundedCornerShape(6.dp)
+    val corners = com.helium.musicplayer.ui.theme.LocalHeliumCorners.current
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val chipShape = corners.pillShape
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -616,41 +612,30 @@ private fun HistoryChipsFlow(
             Row(
                 modifier = Modifier
                     .clip(chipShape)
-                    .background(
-                        if (isPinnedList) SaltTheme.colors.highlight.copy(alpha = 0.12f)
-                        else SaltTheme.colors.subBackground
+                    .background(SaltTheme.colors.subBackground)
+                    .border(Dp.Hairline, SaltTheme.colors.stroke, chipShape)
+                    .combinedClickable(
+                        onClick = { onSelect(keyword) },
+                        onLongClick = {
+                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                            onRemove(keyword)
+                        }
                     )
-                    .border(
-                        Dp.Hairline,
-                        if (isPinnedList) SaltTheme.colors.highlight.copy(alpha = 0.35f) else SaltTheme.colors.stroke,
-                        chipShape
-                    )
-                    .clickable { onSelect(keyword) }
-                    .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Icon(
-                    imageVector = if (isPinnedList) Icons.Rounded.PushPin else Icons.Rounded.History,
-                    contentDescription = if (isPinnedList) "取消置顶" else "置顶搜索词",
-                    tint = if (isPinnedList) SaltTheme.colors.highlight else SaltTheme.colors.subText,
-                    modifier = Modifier
-                        .size(14.dp)
-                        .clickable { onTogglePin(keyword) }
+                    imageVector = Icons.Rounded.History,
+                    contentDescription = null,
+                    tint = SaltTheme.colors.subText,
+                    modifier = Modifier.size(14.dp)
                 )
                 Text(
                     text = keyword,
                     fontSize = 13.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
-                )
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "移除记录",
-                    tint = SaltTheme.colors.subText,
-                    modifier = Modifier
-                        .size(15.dp)
-                        .clickable { onRemove(keyword) }
                 )
             }
         }

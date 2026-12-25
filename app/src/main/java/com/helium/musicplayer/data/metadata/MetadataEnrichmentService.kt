@@ -176,7 +176,8 @@ class MetadataEnrichmentService(
     private val lastFmBaseUrl: String = "https://ws.audioscrobbler.com"
 ) {
     companion object {
-        private const val USER_AGENT = "HeliumMusicPlayer/0.9.1 (https://github.com/0xhelium/helium-music-player)"
+        private const val USER_AGENT = "HeliumMusicPlayer/0.9.2 (https://github.com/0xhelium/helium-music-player)"
+        const val MANUAL_SOURCE_NAME = "手动替换"
 
         /**
          * Returns true when the lyrics are already predominantly Chinese (and contain no Japanese kana
@@ -506,31 +507,57 @@ class MetadataEnrichmentService(
     suspend fun fetchArtistInfo(
         artistName: String,
         prefs: AppPreferences,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        skipAvatarFetch: Boolean = false
     ): ArtistEnrichment? = withContext(Dispatchers.IO) {
         val cleanName = artistName.trim()
         if (cleanName.isBlank() || cleanName == "未知艺术家" || cleanName.equals("Unknown Artist", true)) {
             return@withContext null
         }
-        if (!prefs.metadataEnrichEnabled || !prefs.enrichArtistInfoEnabled) return@withContext null
 
         val key = cleanName.lowercase()
         val cached = runCatching { cacheDao?.getArtistMetadata(key) }.getOrNull()
-        if (!forceRefresh && cached != null && (!cached.avatarUrl.isNullOrBlank() || !cached.bio.isNullOrBlank())) {
-            return@withContext ArtistEnrichment(
-                artistName = cached.artistName,
-                avatarUrl = cached.avatarUrl,
-                bio = cached.bio,
-                sourceName = cached.sourceName
-            )
-        }
-        if (prefs.offlineModeEnabled) return@withContext null
+        val hasManualAvatar = cached?.sourceName == MANUAL_SOURCE_NAME && !cached.avatarUrl.isNullOrBlank()
 
-        var avatarUrl: String? = null
+        if (!prefs.metadataEnrichEnabled || !prefs.enrichArtistInfoEnabled) {
+            return@withContext cached?.takeIf { !it.avatarUrl.isNullOrBlank() || !it.bio.isNullOrBlank() }?.let {
+                ArtistEnrichment(
+                    artistName = it.artistName,
+                    avatarUrl = it.avatarUrl,
+                    bio = it.bio,
+                    sourceName = it.sourceName
+                )
+            }
+        }
+
+        if (!forceRefresh && cached != null) {
+            val hasBio = !cached.bio.isNullOrBlank()
+            val hasEnough = if (skipAvatarFetch) hasBio || hasManualAvatar else (!cached.avatarUrl.isNullOrBlank() || hasBio)
+            if (hasEnough) {
+                return@withContext ArtistEnrichment(
+                    artistName = cached.artistName,
+                    avatarUrl = if (skipAvatarFetch && !hasManualAvatar) null else cached.avatarUrl,
+                    bio = cached.bio,
+                    sourceName = cached.sourceName
+                )
+            }
+        }
+        if (prefs.offlineModeEnabled) {
+            return@withContext cached?.let {
+                ArtistEnrichment(
+                    artistName = it.artistName,
+                    avatarUrl = if (skipAvatarFetch && !hasManualAvatar) null else it.avatarUrl,
+                    bio = it.bio,
+                    sourceName = it.sourceName
+                )
+            }
+        }
+
+        var avatarUrl: String? = if (hasManualAvatar) cached?.avatarUrl else null
         var bio: String? = null
         val sources = mutableListOf<String>()
 
-        if (prefs.enrichUseDeezer) {
+        if (!skipAvatarFetch && !hasManualAvatar && prefs.enrichUseDeezer) {
             fetchArtistAvatarFromDeezer(cleanName)?.let { url ->
                 avatarUrl = url
                 sources += "Deezer"
@@ -543,19 +570,19 @@ class MetadataEnrichmentService(
                     bio = wikiBio
                     sources += "Wikipedia"
                 }
-                if (avatarUrl.isNullOrBlank() && !wikiThumb.isNullOrBlank()) {
+                if (!skipAvatarFetch && !hasManualAvatar && avatarUrl.isNullOrBlank() && !wikiThumb.isNullOrBlank()) {
                     avatarUrl = wikiThumb
                 }
             }
         }
 
-        if (prefs.lastFmApiKey.isNotBlank() && (bio.isNullOrBlank() || avatarUrl.isNullOrBlank())) {
+        if (prefs.lastFmApiKey.isNotBlank() && (bio.isNullOrBlank() || (!skipAvatarFetch && !hasManualAvatar && avatarUrl.isNullOrBlank()))) {
             fetchArtistFromLastFm(cleanName, prefs.lastFmApiKey)?.let { (lfmBio, lfmImg) ->
                 if (bio.isNullOrBlank() && !lfmBio.isNullOrBlank()) {
                     bio = lfmBio
                     sources += "Last.fm"
                 }
-                if (avatarUrl.isNullOrBlank() && !lfmImg.isNullOrBlank()) {
+                if (!skipAvatarFetch && !hasManualAvatar && avatarUrl.isNullOrBlank() && !lfmImg.isNullOrBlank()) {
                     avatarUrl = lfmImg
                 }
             }
@@ -563,22 +590,155 @@ class MetadataEnrichmentService(
 
         if (avatarUrl.isNullOrBlank() && bio.isNullOrBlank()) return@withContext null
 
-        val sourceLabel = sources.distinct().joinToString(" + ").ifBlank { "公开接口" }
+        val sourceLabel = if (hasManualAvatar) MANUAL_SOURCE_NAME
+            else sources.distinct().joinToString(" + ").ifBlank { "公开接口" }
         val entity = ArtistMetadataEnrichmentEntity(
             artistKey = key,
             artistName = cleanName,
             avatarUrl = avatarUrl,
-            bio = bio,
+            bio = bio ?: cached?.bio,
             sourceName = sourceLabel,
             updatedAtMs = System.currentTimeMillis()
         )
         runCatching { cacheDao?.upsertArtistMetadata(entity) }
         ArtistEnrichment(
             artistName = cleanName,
-            avatarUrl = avatarUrl,
-            bio = bio,
+            avatarUrl = entity.avatarUrl,
+            bio = entity.bio,
             sourceName = sourceLabel
         )
+    }
+
+    suspend fun saveManualArtistAvatar(
+        artistName: String,
+        avatarUrl: String
+    ): ArtistEnrichment? = withContext(Dispatchers.IO) {
+        val cleanName = artistName.trim()
+        val cleanUrl = avatarUrl.trim()
+        if (cleanName.isBlank() || cleanUrl.isBlank()) return@withContext null
+        val key = cleanName.lowercase()
+        val existing = runCatching { cacheDao?.getArtistMetadata(key) }.getOrNull()
+        val entity = ArtistMetadataEnrichmentEntity(
+            artistKey = key,
+            artistName = cleanName,
+            avatarUrl = cleanUrl,
+            bio = existing?.bio,
+            sourceName = MANUAL_SOURCE_NAME,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        runCatching { cacheDao?.upsertArtistMetadata(entity) }
+        ArtistEnrichment(
+            artistName = cleanName,
+            avatarUrl = cleanUrl,
+            bio = entity.bio,
+            sourceName = MANUAL_SOURCE_NAME
+        )
+    }
+
+    suspend fun clearArtistAvatar(artistName: String): ArtistEnrichment? = withContext(Dispatchers.IO) {
+        val cleanName = artistName.trim()
+        if (cleanName.isBlank()) return@withContext null
+        val key = cleanName.lowercase()
+        val existing = runCatching { cacheDao?.getArtistMetadata(key) }.getOrNull()
+        if (existing == null) return@withContext null
+        val updated = existing.copy(
+            avatarUrl = null,
+            sourceName = if (existing.sourceName == MANUAL_SOURCE_NAME) null else existing.sourceName,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        runCatching { cacheDao?.upsertArtistMetadata(updated) }
+        if (updated.bio.isNullOrBlank()) null
+        else ArtistEnrichment(
+            artistName = cleanName,
+            avatarUrl = null,
+            bio = updated.bio,
+            sourceName = updated.sourceName
+        )
+    }
+
+    suspend fun searchArtistAvatarCandidates(
+        queryName: String,
+        prefs: AppPreferences
+    ): List<CoverCandidate> = withContext(Dispatchers.IO) {
+        if (prefs.offlineModeEnabled) return@withContext emptyList()
+        val clean = queryName.trim()
+        if (clean.isBlank()) return@withContext emptyList()
+        val results = mutableListOf<CoverCandidate>()
+        val seen = HashSet<String>()
+
+        // 1. Deezer artist portraits
+        if (prefs.enrichUseDeezer) {
+            val url = "$deezerBaseUrl/search/artist".toHttpUrlOrNull()?.newBuilder()
+                ?.addQueryParameter("q", clean)
+                ?.addQueryParameter("limit", "8")
+                ?.build()?.toString()
+            if (url != null) {
+                executeGet(url)?.let { body ->
+                    runCatching { json.decodeFromString(DeezerArtistSearchDto.serializer(), body) }.getOrNull()
+                        ?.data?.forEach { item ->
+                            val pic = item.pictureXl?.takeIf { it.isNotBlank() }
+                                ?: item.pictureBig?.takeIf { it.isNotBlank() }
+                                ?: item.pictureMedium?.takeIf { it.isNotBlank() }
+                                ?: return@forEach
+                            if (seen.add(pic)) {
+                                results += CoverCandidate(
+                                    url = pic,
+                                    sourceName = "Deezer",
+                                    title = item.name.ifBlank { clean },
+                                    artist = "歌手头像",
+                                    resolutionHint = "1000×1000"
+                                )
+                            }
+                        }
+                }
+            }
+        }
+
+        // 2. Wikipedia thumbnail
+        if (prefs.enrichUseWikipedia) {
+            fetchArtistFromWikipedia(clean)?.second?.let { thumb ->
+                if (seen.add(thumb)) {
+                    results += CoverCandidate(
+                        url = thumb,
+                        sourceName = "Wikipedia",
+                        title = clean,
+                        artist = "维基百科词条图",
+                        resolutionHint = "Wiki"
+                    )
+                }
+            }
+        }
+
+        // 3. iTunes artist album artworks as high-res fallback options
+        if (prefs.enrichUseItunes) {
+            val url = "$itunesBaseUrl/search".toHttpUrlOrNull()?.newBuilder()
+                ?.addQueryParameter("term", clean)
+                ?.addQueryParameter("entity", "album")
+                ?.addQueryParameter("limit", "6")
+                ?.addQueryParameter("country", "cn")
+                ?.build()?.toString()
+            if (url != null) {
+                executeGet(url)?.let { body ->
+                    runCatching { json.decodeFromString(ItunesSearchRespDto.serializer(), body) }.getOrNull()
+                        ?.results?.forEach { item ->
+                            val rawArt = item.artworkUrl100?.takeIf { it.isNotBlank() } ?: return@forEach
+                            val hiRes = rawArt
+                                .replace("100x100bb", "600x600bb")
+                                .replace("100x100-", "600x600-")
+                            if (seen.add(hiRes)) {
+                                results += CoverCandidate(
+                                    url = hiRes,
+                                    sourceName = "iTunes",
+                                    title = item.collectionName?.takeIf { it.isNotBlank() } ?: clean,
+                                    artist = item.artistName?.takeIf { it.isNotBlank() } ?: clean,
+                                    resolutionHint = "600×600"
+                                )
+                            }
+                        }
+                }
+            }
+        }
+        results
     }
 
     suspend fun clearAllEnrichedCache() = withContext(Dispatchers.IO) {

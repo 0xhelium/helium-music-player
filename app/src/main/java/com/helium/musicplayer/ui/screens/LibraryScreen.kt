@@ -934,12 +934,32 @@ private fun ArtistsListContent(
 
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val indexByLetter = remember(artists) {
+
+    // Sort artists by Pinyin initial (A-Z, Chinese names mapped via PinyinMatcher, symbols/numbers under '#')
+    val sortedArtists = remember(artists) {
+        artists.sortedWith(
+            compareBy<Artist>(
+                { artist ->
+                    val firstCh = artist.name.trim().firstOrNull()
+                    val letter = firstCh?.let {
+                        com.helium.musicplayer.core.util.PinyinMatcher.firstLetterOf(it)?.uppercaseChar()
+                    }
+                    if (letter != null && letter in 'A'..'Z') letter.code else 'Z'.code + 1
+                },
+                { artist -> com.helium.musicplayer.core.util.PinyinMatcher.toInitials(artist.name) },
+                { artist -> artist.name.lowercase() }
+            )
+        )
+    }
+
+    val indexByLetter = remember(sortedArtists) {
         buildMap<Char, Int> {
-            artists.forEachIndexed { idx, artist ->
-                val ch = artist.name.trim().firstOrNull()?.uppercaseChar()?.let {
-                    if (it in 'A'..'Z') it else '#'
-                } ?: '#'
+            sortedArtists.forEachIndexed { idx, artist ->
+                val firstCh = artist.name.trim().firstOrNull()
+                val mapped = firstCh?.let {
+                    com.helium.musicplayer.core.util.PinyinMatcher.firstLetterOf(it)?.uppercaseChar()
+                }
+                val ch = if (mapped != null && mapped in 'A'..'Z') mapped else '#'
                 putIfAbsent(ch, idx)
             }
         }
@@ -952,12 +972,14 @@ private fun ArtistsListContent(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp, end = 24.dp)
         ) {
-            itemsIndexed(artists, key = { _, a -> a.id }) { index, artist ->
+            itemsIndexed(sortedArtists, key = { _, a -> a.id }) { index, artist ->
                 val artistKey = artist.name.trim().lowercase()
                 val avatarUrl = artistAvatarMap[artistKey]?.takeIf { it.isNotBlank() }
                     ?: artist.coverArtUrl?.takeIf { it.isNotBlank() }
-                LaunchedEffect(artistKey) {
-                    onEnsureArtistAvatar(artist)
+                LaunchedEffect(artistKey, artist.coverArtUrl) {
+                    if (artist.coverArtUrl.isNullOrBlank()) {
+                        onEnsureArtistAvatar(artist)
+                    }
                 }
                 Column(
                     modifier = Modifier

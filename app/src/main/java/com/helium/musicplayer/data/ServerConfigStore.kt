@@ -452,13 +452,22 @@ class ServerConfigStore(private val context: Context) {
     suspend fun removeSearchQuery(query: String) {
         context.heliumDataStore.edit { prefs ->
             val current = decodeStringList(prefs[Keys.SEARCH_HISTORY_JSON])
-            prefs[Keys.SEARCH_HISTORY_JSON] = json.encodeToString(current.filterNot { it == query })
+            prefs[Keys.SEARCH_HISTORY_JSON] = json.encodeToString(
+                current.filterNot { it.equals(query, ignoreCase = true) }
+            )
+            val pinned = decodeStringList(prefs[Keys.PINNED_SEARCH_HISTORY_JSON])
+            if (pinned.isNotEmpty()) {
+                prefs[Keys.PINNED_SEARCH_HISTORY_JSON] = json.encodeToString(
+                    pinned.filterNot { it.equals(query, ignoreCase = true) }
+                )
+            }
         }
     }
 
     suspend fun clearSearchHistory() {
         context.heliumDataStore.edit { prefs ->
             prefs[Keys.SEARCH_HISTORY_JSON] = "[]"
+            prefs[Keys.PINNED_SEARCH_HISTORY_JSON] = "[]"
         }
     }
 

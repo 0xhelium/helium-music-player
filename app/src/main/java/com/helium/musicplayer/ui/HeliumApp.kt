@@ -559,7 +559,12 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                         viewModel.openAlbum(album)
                                         pushRoute(SubRoute.AlbumDetail(album))
                                     },
-                                    onRefreshArtistInfo = { viewModel.refreshCurrentArtistInfo() }
+                                    onRefreshArtistInfo = { viewModel.refreshCurrentArtistInfo() },
+                                    onSearchAvatarCandidates = { q -> viewModel.searchArtistAvatarCandidates(q) },
+                                    onApplyManualAvatar = { name, url, label ->
+                                        viewModel.applyManualArtistAvatar(name, url, label)
+                                    },
+                                    onResetAvatar = { name -> viewModel.resetArtistAvatar(name) }
                                 )
 
                                 is SubRoute.PlaylistDetail -> PlaylistDetailScreen(
