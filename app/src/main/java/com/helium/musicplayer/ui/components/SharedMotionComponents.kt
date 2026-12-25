@@ -231,7 +231,7 @@ fun WaveformSeekBar(
                 .height(if (isScrubbing) 56.dp else 0.dp),
             contentAlignment = Alignment.BottomCenter
         ) {
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = isScrubbing,
                 enter = fadeIn(tween(110)) + scaleIn(MotionTokens.tactileSpring(), initialScale = 0.88f),
                 exit = fadeOut(tween(100)) + scaleOut(tween(100), targetScale = 0.92f)
@@ -509,91 +509,118 @@ fun TrackActionSheet(
             }
 
             // Secondary list actions (Mixes, Offline, Specs, Remove)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(corners.cardShape)
-                    .background(SaltTheme.colors.background)
-            ) {
-                var addedRows = 0
-                fun addRow(
-                    icon: ImageVector,
-                    title: String,
-                    subtitle: String? = null,
-                    tint: Color? = null,
-                    action: () -> Unit
-                ) {
-                    if (addedRows > 0) ItemDivider(startIndent = 46.dp)
-                    addedRows++
-                    val fg = tint ?: SaltTheme.colors.text
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                onDismiss()
-                                action()
-                            }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = fg,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(text = title, color = fg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            if (!subtitle.isNullOrBlank()) {
-                                Text(text = subtitle, color = SaltTheme.colors.subText, fontSize = 11.sp)
-                            }
-                        }
-                    }
-                }
-
+            val rows = buildList {
                 if (onPlayNow != null) {
-                    addRow(Icons.Rounded.PlayArrow, "立即播放") { onPlayNow() }
+                    add(SheetActionRowModel(Icons.Rounded.PlayArrow, "立即播放", null, null, onPlayNow))
                 }
                 if (onStartTrackMix != null) {
-                    addRow(
-                        Icons.Rounded.AutoAwesome,
-                        "以这首开混音",
-                        "基于当前曲目相似风格即时采样连播"
-                    ) { onStartTrackMix() }
+                    add(
+                        SheetActionRowModel(
+                            Icons.Rounded.AutoAwesome,
+                            "以这首开混音",
+                            "基于当前曲目相似风格即时采样连播",
+                            null,
+                            onStartTrackMix
+                        )
+                    )
                 }
                 if (onStartArtistMix != null && track.artist.isNotBlank()) {
-                    addRow(
-                        Icons.Rounded.Radio,
-                        "开「${track.artist}」的混音",
-                        "以该歌手曲目为主并混入相似作品"
-                    ) { onStartArtistMix() }
+                    add(
+                        SheetActionRowModel(
+                            Icons.Rounded.Radio,
+                            "开「${track.artist}」的混音",
+                            "以该歌手曲目为主并混入相似作品",
+                            null,
+                            onStartArtistMix
+                        )
+                    )
                 }
                 if (track.sourceType != SourceType.LOCAL) {
                     if (track.isDownloadedOffline && onDeleteOffline != null) {
-                        addRow(
-                            Icons.Rounded.DeleteOutline,
-                            "删除本地离线文件",
-                            tint = Color(0xFFE53935)
-                        ) { onDeleteOffline() }
+                        add(
+                            SheetActionRowModel(
+                                Icons.Rounded.DeleteOutline,
+                                "删除本地离线文件",
+                                null,
+                                Color(0xFFE53935),
+                                onDeleteOffline
+                            )
+                        )
                     } else if (onDownloadOffline != null) {
-                        addRow(Icons.Rounded.Download, "离线下载到本地") { onDownloadOffline() }
+                        add(
+                            SheetActionRowModel(
+                                Icons.Rounded.Download,
+                                "离线下载到本地",
+                                null,
+                                null,
+                                onDownloadOffline
+                            )
+                        )
                     }
                 }
                 if (onShowSpecs != null) {
-                    addRow(Icons.Rounded.Info, "音频规格详情") { onShowSpecs() }
+                    add(SheetActionRowModel(Icons.Rounded.Info, "音频规格详情", null, null, onShowSpecs))
                 }
                 if (onRemoveFromPlaylist != null) {
-                    addRow(
-                        Icons.Rounded.DeleteOutline,
-                        "从当前歌单移除",
-                        tint = Color(0xFFE53935)
-                    ) { onRemoveFromPlaylist() }
+                    add(
+                        SheetActionRowModel(
+                            Icons.Rounded.DeleteOutline,
+                            "从当前歌单移除",
+                            null,
+                            Color(0xFFE53935),
+                            onRemoveFromPlaylist
+                        )
+                    )
+                }
+            }
+            if (rows.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(corners.cardShape)
+                        .background(SaltTheme.colors.background)
+                ) {
+                    rows.forEachIndexed { idx, row ->
+                        if (idx > 0) ItemDivider(startIndent = 46.dp)
+                        val fg = row.tint ?: SaltTheme.colors.text
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onDismiss()
+                                    row.action()
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = row.icon,
+                                contentDescription = null,
+                                tint = fg,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(text = row.title, color = fg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                if (!row.subtitle.isNullOrBlank()) {
+                                    Text(text = row.subtitle, color = SaltTheme.colors.subText, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 }
+
+private data class SheetActionRowModel(
+    val icon: ImageVector,
+    val title: String,
+    val subtitle: String?,
+    val tint: Color?,
+    val action: () -> Unit
+)
 
 @Composable
 private fun SheetActionTile(
