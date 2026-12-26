@@ -92,9 +92,7 @@ fun AiPlaylistSheet(
     var refineInput by remember { mutableStateOf("") }
     var selectedPreset by remember { mutableStateOf(QuickScenePresets.firstOrNull { it.second == sceneInput }?.first.orEmpty()) }
     var targetCount by remember { mutableIntStateOf(25) }
-    var selectedSourceId by remember(writableSources) {
-        mutableStateOf(writableSources.firstOrNull()?.first.orEmpty())
-    }
+
 
     val cardShape = RoundedCornerShape(8.dp)
     val chipShape = RoundedCornerShape(6.dp)
@@ -408,9 +406,7 @@ fun AiPlaylistSheet(
                         }
 
                         if (writableSources.isNotEmpty()) {
-                            val targetSource = selectedSourceId.ifBlank { writableSources.first().first }
-                            val matchingCount = generated.picks.count { it.track.sourceId == targetSource }
-                            if (matchingCount > 0) {
+                            if (generated.picks.isNotEmpty()) {
                                 Row(
                                     modifier = Modifier
                                         .weight(1f)
@@ -418,7 +414,7 @@ fun AiPlaylistSheet(
                                         .background(SaltTheme.colors.subBackground)
                                         .border(Dp.Hairline, SaltTheme.colors.highlight, chipShape)
                                         .clickable(enabled = !state.isSavingToServer) {
-                                            onSaveToServer(targetSource, generated.title)
+                                            onSaveToServer("", generated.title)
                                         }
                                         .padding(vertical = 9.dp),
                                     horizontalArrangement = Arrangement.Center,
@@ -432,7 +428,7 @@ fun AiPlaylistSheet(
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = if (state.isSavingToServer) "保存中..." else "存为在线歌单",
+                                        text = if (state.isSavingToServer) "保存中..." else "保存歌单",
                                         color = SaltTheme.colors.highlight,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold

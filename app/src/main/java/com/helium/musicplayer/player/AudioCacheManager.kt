@@ -173,6 +173,21 @@ class AudioCacheManager(
         return SimpleCache(cacheDir, evictor, dbProvider).also { cache = it }
     }
 
+    // Read through Media3 with no upstream, so an evicted span cannot start a network request.
+    fun copyComplete(track: Track, file: java.io.File): Boolean {
+        if (isTranscodedStream(track.streamUrl) || !isComplete(track)) return false
+        return runCatching {
+            val input = androidx.media3.datasource.cache.CacheDataSource.Factory().setCache(getOrCreateCache())
+                .setUpstreamDataSourceFactory(null).createDataSource()
+            val spec = androidx.media3.datasource.DataSpec.Builder().setUri(track.streamUrl).setKey(buildCacheKey(track)).build()
+            androidx.media3.datasource.DataSourceInputStream(input, spec).use { stream ->
+                val length = androidx.media3.datasource.cache.ContentMetadata.getContentLength(
+                    getOrCreateCache().getContentMetadata(buildCacheKey(track)))
+                length > 0 && file.outputStream().use { stream.copyTo(it) } == length
+            }
+        }.getOrDefault(false)
+    }
+
     fun isComplete(track: Track): Boolean = runCatching {
         val active = getOrCreateCache()
         val key = buildCacheKey(track)
@@ -241,7 +256,7 @@ class AudioCacheManager(
             if (alreadyCached >= prefetchBytes / 2L) return@withContext
 
             val okHttpFactory = OkHttpDataSource.Factory(httpClient)
-                .setUserAgent("HeliumMusicPlayer/1.0")
+                .setUserAgent("HeliumMusicPlayer/1.1")
             val upstreamFactory = DefaultDataSource.Factory(context.applicationContext, okHttpFactory)
             val cacheDataSource = CacheDataSource.Factory()
                 .setCache(simpleCache)

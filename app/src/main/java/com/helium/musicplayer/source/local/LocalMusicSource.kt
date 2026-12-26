@@ -384,6 +384,10 @@ class LocalMusicSource(
             }
         }
 
+    suspend fun playlistIndex(): Map<String, Track> = withContext(Dispatchers.IO) {
+        ensureTracks().associateBy { it.id }
+    }
+
     private suspend fun ensureTracks(): List<Track> {
         val current = cachedTracks
         return if (current.isNotEmpty()) current else scanTracks(loadStarredIds())

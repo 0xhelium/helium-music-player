@@ -33,6 +33,12 @@ import com.moriafly.salt.ui.SaltTheme
 @Composable
 fun ListeningTools(viewModel: HeliumViewModel, rules: List<SmartRule>, backup: Boolean, onPrompt: () -> Unit, close: () -> Unit) {
     val resolver = LocalContext.current.contentResolver
+    val saveLists = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
+        if (it != null) { viewModel.transferLists(resolver, it, false); close() }
+    }
+    val readLists = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
+        if (it != null) { viewModel.transferLists(resolver, it, true); close() }
+    }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {
         if (it != null) { viewModel.transferHistory(resolver, it, false); close() }
     }
@@ -56,7 +62,7 @@ fun ListeningTools(viewModel: HeliumViewModel, rules: List<SmartRule>, backup: B
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = colors.text)
                     }
                     Text(when {
-                        backup -> "听歌记录备份"
+                        backup -> "歌单与听歌记录备份"
                         original == null -> "智能歌单"
                         original.name.isBlank() || original !in rules -> "新建规则"
                         else -> "编辑规则"
@@ -68,6 +74,12 @@ fun ListeningTools(viewModel: HeliumViewModel, rules: List<SmartRule>, backup: B
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (backup) {
+                            Text("本地歌单", style = MaterialTheme.typography.titleMedium)
+                            Text("仅备份曲目信息与顺序，不含音频文件。恢复会新建副本，未匹配的歌曲可手动关联。", color = colors.subText)
+                            Button({ saveLists.launch("Helium-playlists.json") }, Modifier.fillMaxWidth()) { Text("导出本地歌单") }
+                            OutlinedButton({ readLists.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth()) { Text("恢复为新歌单") }
+                            HorizontalDivider()
+                            Text("听歌记录", style = MaterialTheme.typography.titleMedium)
                             Text("导入时合并去重，保留已有记录。文件含歌曲、来源、播放时间和时长，请妥善保管。", color = colors.subText)
                             Button({ export.launch("Helium-history.helium") }, Modifier.fillMaxWidth()) { Text("导出听歌记录") }
                             OutlinedButton({ restore.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth()) { Text("合并已有备份") }

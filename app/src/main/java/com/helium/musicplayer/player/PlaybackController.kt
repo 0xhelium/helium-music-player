@@ -90,6 +90,7 @@ class PlaybackController(
             return size > 100
         }
     }
+    @Volatile private var hiddenQueue = HiddenQueue()
     private var activeQueue: List<Track> = emptyList()
     private val queueOriginsMap = HashMap<String, QueueItemOrigin>()
     private var libraryCatalogSnapshot: List<Track> = emptyList()
@@ -285,13 +286,14 @@ class PlaybackController(
                 crossfadeSkipSameAlbum = prefs.crossfadeSkipSameAlbum
                 autoplayEnabled = prefs.autoplayEnabled
                 startupAutoResume = prefs.startupAutoResume
+                val leavingOffline = !prefs.offlineModeEnabled && offlineModeEnabled
                 val enteringOffline = prefs.offlineModeEnabled && !offlineModeEnabled
                 offlineModeEnabled = prefs.offlineModeEnabled
                 if (enteringOffline) {
                     recoveryJob?.cancel()
                     autoplayJob?.cancel()
                     pruneNetworkItems()
-                }
+                } else if (leavingOffline) restoreHiddenQueue()
                 playbackSpeed = prefs.playbackSpeed
                 controller?.setPlaybackSpeed(playbackSpeed)
                 _state.update {
@@ -354,13 +356,15 @@ class PlaybackController(
     private suspend fun restoreSavedPlayback(mc: MediaController) {
         val generation = queueGeneration
         val saved = configStore.loadPlaybackSnapshot() ?: return
-        val snapshot = if (offlineModeEnabled) {
-            val playable = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                offlineQueue(saved.queue, saved.currentIndex, ::availableOffline)
-            } ?: return
-            saved.copy(queue = playable.first, currentIndex = playable.second)
-        } else saved
-        if (generation != queueGeneration || mc.mediaItemCount > 0 || snapshot.queue.isEmpty()) return
+        val hidden = if (offlineModeEnabled) kotlinx.coroutines.withContext(Dispatchers.IO) {
+            HiddenQueue.from(saved.queue, ::availableOffline)
+        } else HiddenQueue()
+        val restored = hidden.visible(saved.queue)
+        if (generation != queueGeneration || mc.mediaItemCount > 0 || restored.isEmpty()) return
+        hiddenQueue = hidden
+        val idx = hidden.visibleIndex(saved.currentIndex)
+        val snapshot = saved.copy(queue = restored, currentIndex = idx.coerceIn(restored.indices),
+            positionMs = if (hidden.contains(saved.currentIndex)) 0L else saved.positionMs)
         val safeIdx = snapshot.currentIndex.coerceIn(0, snapshot.queue.lastIndex)
         activeQueue = snapshot.queue
         mc.setMediaItems(snapshot.queue.map { it.toMediaItem() }, safeIdx, snapshot.positionMs.coerceAtLeast(0L))
@@ -383,29 +387,43 @@ class PlaybackController(
         }
     }
 
+    private fun restoreHiddenQueue() {
+        val mc = controller ?: return
+        val hidden = hiddenQueue
+        if (hidden.slots.isEmpty()) return
+        val full = hidden.merge(activeQueue)
+        val index = hidden.fullIndex(mc.currentMediaItemIndex).coerceIn(full.indices)
+        val pos = mc.currentPosition.coerceAtLeast(0L)
+        hiddenQueue = HiddenQueue()
+        activeQueue = full
+        mc.setMediaItems(full.map { it.toMediaItem() }, index, pos)
+        mc.prepare()
+        syncFromPlayer(mc)
+        schedulePersistSnapshot()
+    }
+
     private fun pruneNetworkItems() {
         val mc = controller ?: return
         val original = activeQueue
         scope.launch {
-            val unavailable = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                original.indices.filterNot { availableOffline(original[it]) }
-            }
-            if (!offlineModeEnabled || original !== activeQueue || unavailable.isEmpty()) return@launch
+            val hidden = kotlinx.coroutines.withContext(Dispatchers.IO) { HiddenQueue.from(original, ::availableOffline) }
+            if (!offlineModeEnabled || original !== activeQueue || hidden.slots.isEmpty()) return@launch
             val current = mc.currentMediaItemIndex
-            if (current in unavailable) mc.pause()
-            if (unavailable.size == original.size) {
+            val remaining = hidden.visible(original)
+            if (remaining.isEmpty()) {
+                mc.pause()
                 _state.update { it.copy(errorMessage = "当前队列暂无可离线播放的歌曲") }
                 return@launch
             }
-            val skip = unavailable.toSet()
-            val remaining = original.filterIndexed { index, _ -> index !in skip }
-            val index = (current - unavailable.count { it < current }).coerceIn(remaining.indices)
+            val index = hidden.visibleIndex(current).let { if (it in remaining.indices) it else 0 }
+            val pos = if (hidden.contains(current)) 0L else mc.currentPosition.coerceAtLeast(0L)
+            hiddenQueue = hidden
             activeQueue = remaining
-            mc.setMediaItems(remaining.map { it.toMediaItem() }, index, if (current in skip) 0L else mc.currentPosition)
+            mc.setMediaItems(remaining.map { it.toMediaItem() }, index, pos)
             mc.prepare()
             syncFromPlayer(mc)
             schedulePersistSnapshot()
-            _state.update { it.copy(errorMessage = "离线模式已跳过 ${unavailable.size} 首未完整缓存的歌曲") }
+            _state.update { it.copy(errorMessage = "离线模式已跳过 ${hidden.slots.size} 首未完整缓存的歌曲") }
         }
     }
 
@@ -422,13 +440,15 @@ class PlaybackController(
         val generation = ++queueGeneration
         scope.launch {
             val index = startIndex.coerceIn(tracks.indices)
-            val selection = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                offlineQueue(tracks, index, ::availableOffline)
-            }
+            val hidden = kotlinx.coroutines.withContext(Dispatchers.IO) { HiddenQueue.from(tracks, ::availableOffline) }
             if (generation != queueGeneration) return@launch
-            if (selection == null) {
+            if (!offlineModeEnabled) startQueue(tracks, index)
+            else if (hidden.contains(index)) {
                 _state.update { it.copy(errorMessage = "这首歌未完整缓存，请联网后下载") }
-            } else startQueue(selection.first, selection.second)
+            } else {
+                startQueue(hidden.visible(tracks), hidden.visibleIndex(index))
+                hiddenQueue = hidden
+            }
         }
     }
 
@@ -447,6 +467,7 @@ class PlaybackController(
         lyricsJob?.cancel()
         coverEnrichJob?.cancel()
         translateJob?.cancel()
+        hiddenQueue = HiddenQueue()
         activeQueue = tracks
         queueOriginsMap.clear()
         val targetTrack = tracks[safeIndex]
@@ -507,6 +528,7 @@ class PlaybackController(
         queueGeneration++
         autoplayJob?.cancel()
         rematchJob?.cancel()
+        hiddenQueue = HiddenQueue()
         activeQueue = tracks
         queueOriginsMap.clear()
         val targetTrack = tracks[safeIndex]
@@ -544,6 +566,7 @@ class PlaybackController(
             val mc = ensureController() ?: return@launch
             val insertIndex = (mc.currentMediaItemIndex + 1).coerceIn(0, activeQueue.size)
             val updated = activeQueue.toMutableList().apply { addAll(insertIndex, tracks) }
+            hiddenQueue = hiddenQueue.insert(insertIndex, tracks.size)
             activeQueue = updated
             tracks.forEach { queueOriginsMap[it.id] = QueueItemOrigin.PLAY_NEXT }
             mc.addMediaItems(insertIndex, tracks.map { it.toMediaItem() })
@@ -577,6 +600,7 @@ class PlaybackController(
         if (index !in activeQueue.indices) return null
         val updated = activeQueue.toMutableList()
         val removed = updated.removeAt(index)
+        hiddenQueue = hiddenQueue.remove(index)
         activeQueue = updated
         mc.removeMediaItem(index)
         syncFromPlayer(mc)
@@ -590,6 +614,7 @@ class PlaybackController(
             val safeIndex = index.coerceIn(0, activeQueue.size)
             val updated = activeQueue.toMutableList().apply { add(safeIndex, track) }
             activeQueue = updated
+            hiddenQueue = hiddenQueue.insert(safeIndex, 1)
             if (origin != QueueItemOrigin.USER_PLAY) {
                 queueOriginsMap[track.id] = origin
             }
@@ -604,6 +629,7 @@ class PlaybackController(
         val curIdx = mc.currentMediaItemIndex
         if (curIdx !in activeQueue.indices || curIdx >= activeQueue.lastIndex) return
         val keepCount = curIdx + 1
+        hiddenQueue = HiddenQueue(hiddenQueue.slots.filter { it.first < keepCount })
         activeQueue = activeQueue.take(keepCount)
         val removeCount = mc.mediaItemCount - keepCount
         if (removeCount > 0) {
@@ -635,6 +661,7 @@ class PlaybackController(
         translateJob?.cancel()
         autoplayJob?.cancel()
         rematchJob?.cancel()
+        hiddenQueue = HiddenQueue()
         activeQueue = emptyList()
         queueOriginsMap.clear()
         resetListeningTracker(null)
@@ -1141,6 +1168,9 @@ class PlaybackController(
             scope.launch { updateTrackOfflinePath(trackId, offlinePath) }
             return
         }
+        hiddenQueue = HiddenQueue(hiddenQueue.slots.map {
+            if (it.second.id == trackId) it.first to it.second.copy(offlineFilePath = offlinePath) else it
+        })
         var updatedTrack: Track? = null
         activeQueue = activeQueue.map {
             if (it.id == trackId) {
@@ -1166,6 +1196,7 @@ class PlaybackController(
             scope.launch { clearAllOfflinePaths() }
             return
         }
+        hiddenQueue = HiddenQueue(hiddenQueue.slots.map { it.first to it.second.copy(offlineFilePath = null) })
         val affectedIds = activeQueue.filter { !it.offlineFilePath.isNullOrBlank() }.map { it.id }.toSet()
         if (affectedIds.isEmpty()) return
         activeQueue = activeQueue.map {
@@ -1636,10 +1667,11 @@ class PlaybackController(
         persistJob = scope.launch(Dispatchers.IO) {
             delay(500L)
             val s = _state.value
+            val hidden = hiddenQueue
             configStore.savePlaybackSnapshot(
                 SavedPlaybackSnapshot(
-                    queue = s.queue,
-                    currentIndex = s.currentIndex,
+                    queue = hidden.merge(s.queue),
+                    currentIndex = hidden.fullIndex(s.currentIndex),
                     positionMs = s.positionMs,
                     shuffleEnabled = s.shuffleEnabled,
                     repeatMode = s.repeatMode
@@ -2033,4 +2065,35 @@ internal fun offlineQueue(tracks: List<Track>, index: Int, available: (Track) ->
     }
     if (selected < 0) return null
     return playable to selected
+}
+
+// Each hidden occurrence is anchored to a gap between visible queue slots, including duplicates.
+internal data class HiddenQueue(val slots: List<Pair<Int, Track>> = emptyList()) {
+    companion object {
+        fun from(queue: List<Track>, available: (Track) -> Boolean): HiddenQueue {
+            val gaps = mutableListOf<Pair<Int, Track>>()
+            queue.forEachIndexed { i, song -> if (!available(song)) gaps.add(i - gaps.size to song) }
+            return HiddenQueue(gaps)
+        }
+    }
+    fun visible(full: List<Track>): List<Track> {
+        val skip = slots.mapIndexed { i, entry -> i + entry.first }.toSet()
+        return full.filterIndexed { i, _ -> i !in skip }
+    }
+    fun contains(index: Int) = slots.indices.any { it + slots[it].first == index }
+    fun visibleIndex(index: Int) = index - slots.indices.count { it + slots[it].first < index }
+    fun fullIndex(index: Int) = index + slots.count { it.first <= index }
+    fun insert(index: Int, size: Int) = HiddenQueue(slots.map { if (it.first > index) it.first + size to it.second else it })
+    fun remove(index: Int) = insert(index, -1)
+    fun merge(visible: List<Track>): List<Track> {
+        if (slots.isEmpty()) return visible
+        var i = 0
+        return buildList {
+            visible.forEachIndexed { j, t ->
+                while (i < slots.size && slots[i].first <= j) add(slots[i++].second)
+                add(t)
+            }
+            while (i < slots.size) add(slots[i++].second)
+        }
+    }
 }

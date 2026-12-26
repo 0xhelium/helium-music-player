@@ -142,6 +142,7 @@ fun LibraryScreen(
     onPlayNext: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     onPlayNextBatch: (List<Track>) -> Unit = {},
+    onAddMany: (List<Track>) -> Unit,
     onAddToQueueBatch: (List<Track>) -> Unit = {},
     onDownloadBatch: (List<Track>, String) -> Unit = { _, _ -> },
     onAddToPlaylist: (Track) -> Unit,
@@ -154,7 +155,7 @@ fun LibraryScreen(
     onOpenAlbum: (Album) -> Unit,
     onOpenArtist: (Artist) -> Unit,
     onOpenPlaylist: (Playlist) -> Unit,
-    onCreatePlaylist: (String, String) -> Unit,
+    onCreatePlaylist: () -> Unit,
     onAddServer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -273,6 +274,7 @@ fun LibraryScreen(
                             onPlayNext = onPlayNext,
                             onAddToQueue = onAddToQueue,
                             onPlayNextBatch = onPlayNextBatch,
+                            onAddMany = onAddMany,
                             onAddToQueueBatch = onAddToQueueBatch,
                             onDownloadBatch = onDownloadBatch,
                             onAddToPlaylist = onAddToPlaylist,
@@ -339,6 +341,7 @@ fun LibraryScreen(
                             onPlayNext = onPlayNext,
                             onAddToQueue = onAddToQueue,
                             onPlayNextBatch = onPlayNextBatch,
+                            onAddMany = onAddMany,
                             onAddToQueueBatch = onAddToQueueBatch,
                             onDownloadBatch = onDownloadBatch,
                             onAddToPlaylist = onAddToPlaylist,
@@ -385,6 +388,7 @@ private fun TracksListContent(
     onPlayNext: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     onPlayNextBatch: (List<Track>) -> Unit = {},
+    onAddMany: (List<Track>) -> Unit,
     onAddToQueueBatch: (List<Track>) -> Unit = {},
     onDownloadBatch: (List<Track>, String) -> Unit = { _, _ -> },
     onAddToPlaylist: (Track) -> Unit,
@@ -562,6 +566,9 @@ private fun TracksListContent(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            FilterPill("存歌单", chosenTracks.isNotEmpty(), {
+                                if (chosenTracks.isNotEmpty()) onAddMany(chosenTracks)
+                            }, Modifier.weight(1f))
                             FilterPill(
                                 label = "下一首播",
                                 selected = chosenTracks.isNotEmpty(),
@@ -1049,13 +1056,9 @@ private fun PlaylistsListContent(
     writableSources: List<Pair<String, String>>,
     showAddServerAction: Boolean,
     onOpenPlaylist: (Playlist) -> Unit,
-    onCreatePlaylist: (String, String) -> Unit,
+    onCreatePlaylist: () -> Unit,
     onAddServer: () -> Unit
 ) {
-    var showCreateDialog by remember { mutableStateOf(false) }
-    var newName by remember { mutableStateOf("") }
-    var selectedSourceId by remember(writableSources) { mutableStateOf(writableSources.firstOrNull()?.first.orEmpty()) }
-
     Column(modifier = Modifier.fillMaxSize()) {
         if (writableSources.isNotEmpty()) {
             Row(
@@ -1071,13 +1074,7 @@ private fun PlaylistsListContent(
                     style = SaltTheme.textStyles.sub
                 )
                 FilterPill(
-                    label = "+ 新建在线歌单",
-                    selected = true,
-                    onClick = {
-                        newName = ""
-                        selectedSourceId = writableSources.first().first
-                        showCreateDialog = true
-                    }
+                    label = "+ 新建歌单", selected = true, onClick = onCreatePlaylist
                 )
             }
         }
@@ -1085,7 +1082,7 @@ private fun PlaylistsListContent(
         if (playlists.isEmpty()) {
             EmptyLibraryCard(
                 title = "暂无歌单",
-                subtitle = "连接 Navidrome 或 Jellyfin 服务器后会自动同步在线歌单，也支持直接新建歌单",
+                subtitle = "新建本地歌单，或切换来源查看在线歌单",
                 showAddServerAction = showAddServerAction,
                 onAddServer = onAddServer
             )
@@ -1141,50 +1138,6 @@ private fun PlaylistsListContent(
         }
     }
 
-    if (showCreateDialog) {
-        AlertDialog(
-            onDismissRequest = { showCreateDialog = false },
-            containerColor = SaltTheme.colors.subBackground,
-            title = { Text("新建 Navidrome 歌单", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (writableSources.size > 1) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(writableSources) { (id, label) ->
-                                FilterPill(
-                                    label = label,
-                                    selected = selectedSourceId == id,
-                                    onClick = { selectedSourceId = id }
-                                )
-                            }
-                        }
-                    }
-                    ItemEdit(
-                        text = newName,
-                        onChange = { newName = it },
-                        hint = "输入歌单名称"
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        if (newName.isNotBlank() && selectedSourceId.isNotBlank()) {
-                            onCreatePlaylist(selectedSourceId, newName.trim())
-                            showCreateDialog = false
-                        }
-                    }
-                ) {
-                    Text("创建", color = SaltTheme.colors.highlight)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCreateDialog = false }) {
-                    Text("取消", color = SaltTheme.colors.subText)
-                }
-            }
-        )
-    }
 }
 
 @Composable

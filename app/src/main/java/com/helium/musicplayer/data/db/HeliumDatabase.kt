@@ -229,8 +229,17 @@ interface LibraryCacheDao {
     @Query("SELECT * FROM cached_playlists WHERE sourceId IN (:sourceIds) ORDER BY name COLLATE NOCASE ASC")
     suspend fun getPlaylists(sourceIds: List<String>): List<CachedPlaylistEntity>
 
+    @Query("SELECT * FROM cached_playlists ORDER BY name COLLATE NOCASE ASC")
+    fun observePlaylists(): kotlinx.coroutines.flow.Flow<List<CachedPlaylistEntity>>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertPlaylists(items: List<CachedPlaylistEntity>)
+
+    @androidx.room.Transaction
+    suspend fun replacePlaylists(id: String, items: List<CachedPlaylistEntity>) {
+        deletePlaylistsForSource(id)
+        upsertPlaylists(items)
+    }
 
     @Query("DELETE FROM cached_playlists WHERE sourceId = :sourceId")
     suspend fun deletePlaylistsForSource(sourceId: String)

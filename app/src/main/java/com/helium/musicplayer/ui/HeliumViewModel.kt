@@ -1,6 +1,10 @@
 package com.helium.musicplayer.ui
 
 import androidx.lifecycle.ViewModel
+import com.helium.musicplayer.data.*
+import com.helium.musicplayer.data.db.toCachedEntity
+import com.helium.musicplayer.data.db.toDomain
+import kotlinx.coroutines.withContext
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.helium.musicplayer.AppContainer
@@ -105,6 +109,8 @@ data class ArtistDetailUiState(
 )
 
 data class PlaylistDetailUiState(
+    val cached: Set<String> = emptySet(),
+    val unavailable: Set<String> = emptySet(),
     val playlist: Playlist? = null,
     val tracks: List<Track> = emptyList(),
     val isLoading: Boolean = false,
@@ -137,6 +143,7 @@ data class AiInsightUiState(
 )
 
 class HeliumViewModel(
+    private val collections: CollectionDao,
     private val configStore: ServerConfigStore,
     private val localSource: LocalMusicSource,
     private val libraryRepository: LibraryRepository,
@@ -166,6 +173,13 @@ class HeliumViewModel(
 
     val activeDownloads: StateFlow<Map<String, Float>> = offlineDownloadManager.activeDownloads
 
+    val deviceRows = collections.observe().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    private val deviceLists = deviceRows.map { rows -> rows.map { it.playlist() } }.flowOn(Dispatchers.Default)
+    val allLists = combine(deviceLists, cacheDao.observePlaylists(), preferences) { local, cached, prefs ->
+        val ids = prefs.servers.filter { it.enabled }.map { it.id }
+        local + cached.filter { it.sourceId in ids }.map { it.toDomain() }
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     private val _libraryState = MutableStateFlow(LibraryUiState())
     private val covers = cacheDao.observeTrackCovers()
         .map { rows -> rows.associate { it.trackId to it.coverUrl } }
@@ -175,8 +189,9 @@ class HeliumViewModel(
     private fun List<Track>.withCovers(urls: Map<String, String>): List<Track> =
         if (urls.isEmpty()) this else map { song -> urls[song.id]?.let(song::withCover) ?: song }
 
-    val libraryState = combine(_libraryState, covers) { state, urls ->
-        state.copy(tracks = state.tracks.withCovers(urls), starredTracks = state.starredTracks.withCovers(urls))
+    val libraryState = combine(_libraryState, covers, allLists, preferences) { state, urls, lists, prefs ->
+        state.copy(playlists = lists.filter { prefs.selectedSourceFilter == "all" || it.sourceId == prefs.selectedSourceFilter },
+            tracks = state.tracks.withCovers(urls), starredTracks = state.starredTracks.withCovers(urls))
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, LibraryUiState())
 
     private val _statsWindowDays = MutableStateFlow(7)
@@ -642,15 +657,7 @@ class HeliumViewModel(
     }
 
     fun selectSourceFilter(sourceId: String) {
-        // Switching to a different single music source stops and clears current playback cleanly
-        val currentTrack = playbackState.value.currentTrack
-        if (
-            sourceId != AppPreferences.SOURCE_FILTER_ALL &&
-            currentTrack != null &&
-            currentTrack.sourceId != sourceId
-        ) {
-            playbackController.clearQueue()
-        }
+        // Browsing a source never changes a mixed playback queue.
         viewModelScope.launch {
             configStore.setSelectedSourceFilter(sourceId)
         }
@@ -824,9 +831,9 @@ class HeliumViewModel(
             probeServerLatencies()
             refreshCacheSize()
             launch {
-                for (playlist in loadedPlaylists) {
+                for (playlist in loadedPlaylists + allLists.value.filter { it.onDevice }) {
                     if (playlist.id !in preferences.value.autoOfflinePlaylists) continue
-                    val songs = libraryRepository.getPlaylistTracks(playlist).getOrNull() ?: continue
+                    val songs = readList(playlist).getOrNull() ?: continue
                     if (playlist.id in preferences.value.autoOfflinePlaylists) syncOfflinePlaylist(playlist, songs)
                 }
             }
@@ -1145,112 +1152,192 @@ class HeliumViewModel(
         if (preferences.value.offlineModeEnabled || !networkMonitor.isOnline()) return
         val existing = offlineDownloadManager.getOfflinePathMap()
         val pending = tracks.distinctBy { it.id }.filter {
-            it.sourceType != SourceType.LOCAL && it.id !in existing &&
+            it.sourceType != SourceType.LOCAL && it.id !in existing && it.streamUrl.isNotBlank() &&
+                preferences.value.servers.any { cfg -> cfg.enabled && cfg.id == it.sourceId } &&
                 offlineDownloadManager.downloadTasks.value[it.id] == null
         }
         if (pending.isNotEmpty()) downloadTracksBatch(pending, playlist.name)
     }
 
-    fun openPlaylist(playlist: Playlist) {
-        playlistDetailJob?.cancel()
-        val writable = libraryRepository.getSourceById(playlist.sourceId)?.supportsPlaylistWrite == true
-        _playlistDetail.value = PlaylistDetailUiState(
-            playlist = playlist,
-            isLoading = true,
-            canEdit = writable
-        )
-        playlistDetailJob = viewModelScope.launch {
-            val res = libraryRepository.getPlaylistTracks(playlist)
-            if (playlist.id in preferences.value.autoOfflinePlaylists) {
-                syncOfflinePlaylist(playlist, res.getOrDefault(emptyList()))
+    private fun disconnected() = preferences.value.offlineModeEnabled || !networkMonitor.isOnline()
+
+    private suspend fun readList(p: Playlist) = withContext(Dispatchers.IO) {
+        runCatching {
+            val raw = when {
+                p.onDevice -> collections.get(p.id)?.tracks() ?: error("本地歌单已删除")
+                disconnected() -> collections.get(p.id)?.tracks() ?: error("尚未缓存此歌单，联网后打开一次即可离线查看")
+                else -> libraryRepository.getPlaylistTracks(p).getOrThrow().also { tracks ->
+                    // A cache size limit must not prevent online playback.
+                    try { collections.snapshot(p, tracks) } catch (_: IllegalArgumentException) { collections.remove(p.id) }
+                }
             }
-            _playlistDetail.update { state ->
-                if (state.playlist?.id != playlist.id) state
-                else state.copy(
-                    tracks = res.getOrDefault(emptyList()),
-                    isLoading = false,
-                    error = res.exceptionOrNull()?.message
-                )
+            val paths = offlineDownloadManager.getOfflinePathMap()
+            val known = libraryState.value.tracks.associateBy { it.id }
+            val missingIds = raw.filter { it.streamUrl.isBlank() && it.id !in known }.map { it.sourceId }.distinct()
+            val restored = if (missingIds.isEmpty()) emptyMap() else cacheDao.getTracks(missingIds).associate { it.id to it.toDomain() }
+            val offline = disconnected()
+            val local = if (raw.any { it.sourceType == SourceType.LOCAL })
+                runCatching { localSource.playlistIndex() }.getOrDefault(emptyMap()) else emptyMap()
+            raw.map { saved ->
+                if (saved.sourceType == SourceType.LOCAL) return@map local[saved.id] ?: saved.referenceOnly()
+                val song = known[saved.id] ?: restored[saved.id] ?: saved
+                val nav = libraryRepository.getSourceById(song.sourceId) as? com.helium.musicplayer.source.navidrome.NavidromeMusicSource
+                val current = nav?.rebind(song) ?: song
+                val playable = when {
+                    paths[song.id] != null || !offline || nav == null -> current
+                    audioCacheManager.isComplete(current) -> current
+                    audioCacheManager.isComplete(song.copy(offlineFilePath = null)) -> song
+                    saved.streamUrl.isNotEmpty() && audioCacheManager.isComplete(saved.copy(offlineFilePath = null)) -> saved
+                    else -> current
+                }
+                playable.copy(offlineFilePath = paths[song.id])
             }
         }
     }
 
-    fun getWritablePlaylistSources(): List<Pair<String, String>> {
-        return libraryRepository.getWritablePlaylistSources().map { it.sourceId to it.displayName }
+    fun openPlaylist(playlist: Playlist) {
+        playlistDetailJob?.cancel()
+        val editable = playlist.onDevice || (!disconnected() && libraryRepository.getSourceById(playlist.sourceId)?.supportsPlaylistWrite == true)
+        _playlistDetail.value = PlaylistDetailUiState(playlist = playlist, isLoading = true, canEdit = editable)
+        playlistDetailJob = viewModelScope.launch {
+            val res = readList(playlist)
+            val songs = res.getOrDefault(emptyList())
+            val cached = withContext(Dispatchers.IO) {
+                songs.filter { it.sourceType != SourceType.LOCAL && !it.isDownloadedOffline && audioCacheManager.isComplete(it) }
+                    .map { it.id }.toSet()
+            }
+            val active = preferences.value.servers.filter { it.enabled }.map { it.id }
+            val missing = songs.filter { it.streamUrl.isBlank() ||
+                (it.sourceType != SourceType.LOCAL && it.sourceId !in active) }.map { it.id }.toSet()
+            if (playlist.id in preferences.value.autoOfflinePlaylists) syncOfflinePlaylist(playlist, songs.filterNot { it.id in missing })
+            _playlistDetail.value = PlaylistDetailUiState(cached, missing, playlist, songs, canEdit = editable, error = res.exceptionOrNull()?.message)
+        }
     }
 
-    fun createPlaylist(sourceId: String, name: String, initialTrack: Track? = null) {
-        val trimmed = name.trim()
-        if (trimmed.isEmpty()) return
+    fun getWritablePlaylistSources(): List<Pair<String, String>> = listOf(DEVICE to "本地歌单") +
+        if (disconnected()) emptyList() else preferences.value.servers.filter {
+            it.enabled && libraryRepository.getSourceById(it.id)?.supportsPlaylistWrite == true
+        }.map { it.id to it.name.ifBlank { "Navidrome" } }
+
+    fun createPlaylist(sourceId: String, name: String, songs: List<Track> = emptyList(), ai: Boolean = false) {
+        if (name.isBlank()) return
         viewModelScope.launch {
-            val ids = if (initialTrack != null && initialTrack.sourceId == sourceId) {
-                listOf(initialTrack.remoteId)
-            } else emptyList()
-            val res = libraryRepository.createPlaylist(sourceId, trimmed, ids)
-            res.onSuccess {
-                showBanner("已创建歌单「$trimmed」")
-                refreshLibrary(clearLocalCache = false)
+            val tracks = songs.forDestination(sourceId)
+            runCatching {
+                require(tracks.isNotEmpty() || songs.isEmpty()) { "没有可保存的歌曲" }
+                if (sourceId == DEVICE) withContext(Dispatchers.IO) { collections.create(name.trim(), tracks) }
+                else {
+                    check(!disconnected()) { "离线期间只能创建本地歌单" }
+                    libraryRepository.createPlaylist(sourceId, name.trim(), tracks.map { it.remoteId }).getOrThrow()
+                    refreshLists(sourceId)
+                }
+            }.onSuccess {
+                val message = "已创建「$name」 · ${tracks.size} 首"
+                if (ai) _aiPlaylistState.update { it.copy(savedBanner = message) }
+                showBanner(message)
             }.onFailure { err ->
+                if (ai) _aiPlaylistState.update { it.copy(error = err.message) }
                 showBanner("创建失败：${err.message}")
             }
         }
     }
 
-    fun addTrackToPlaylist(playlist: Playlist, track: Track) {
+    fun refreshPlaylists() {
+        if (disconnected()) return
         viewModelScope.launch {
-            val res = libraryRepository.addTracksToPlaylist(playlist, listOf(track))
-            res.onSuccess {
-                showBanner("已添加到歌单「${playlist.name}」")
-                refreshLibrary(clearLocalCache = false)
-            }.onFailure { err ->
-                showBanner("添加失败：${err.message}")
-            }
+            for (cfg in preferences.value.servers.filter { it.enabled }) refreshLists(cfg.id)
+        }
+    }
+
+    private suspend fun refreshLists(id: String) {
+        if (disconnected()) return
+        val items = libraryRepository.getSourceById(id)?.getPlaylists()?.getOrNull() ?: return
+        cacheDao.replacePlaylists(id, items.map { it.toCachedEntity() })
+    }
+
+    fun changeLocal(p: Playlist, change: (CollectionRow) -> CollectionRow) {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { collections.edit(p.id, change) }
+                if (_playlistDetail.value.playlist?.id == p.id) collections.get(p.id)?.let { openPlaylist(it.playlist()) }
+            }.onFailure { showBanner(it.message ?: "歌单保存失败") }
+        }
+    }
+
+    fun swapLists(a: String, b: String) { viewModelScope.launch { collections.swap(a, b) } }
+
+    fun addToLists(targets: List<Playlist>, tracks: List<Track>) {
+        viewModelScope.launch {
+            var added = 0
+            var failed = 0
+            for (p in targets) runCatching {
+                if (p.onDevice) {
+                    withContext(Dispatchers.IO) { collections.edit(p.id) { it.updated(it.tracks() + tracks) } }
+                    val updated = collections.get(p.id)?.playlist() ?: return@runCatching
+                    if (_playlistDetail.value.playlist?.id == p.id) openPlaylist(updated)
+                    else if (p.id in preferences.value.autoOfflinePlaylists) syncOfflinePlaylist(updated, tracks)
+                } else {
+                    check(!disconnected() && tracks.all { it.sourceId == p.sourceId })
+                    val existing = libraryRepository.getPlaylistTracks(p).getOrThrow()
+                    val ids = existing.map { it.id }.toSet()
+                    val fresh = tracks.filterNot { it.id in ids }.distinctBy { it.id }
+                    if (fresh.isEmpty()) return@runCatching
+                    check(!disconnected())
+                    libraryRepository.addTracksToPlaylist(p, fresh).getOrThrow()
+                    withContext(Dispatchers.IO) { collections.snapshot(p, existing + fresh) }
+                    refreshLists(p.sourceId)
+                    if (_playlistDetail.value.playlist?.id == p.id) openPlaylist(p)
+                }
+                added++
+            }.onFailure { failed++ }
+            showBanner("已更新 $added 个歌单" + if (failed > 0) " · $failed 个失败" else " · 重复歌曲已跳过")
         }
     }
 
     fun removeTrackFromPlaylist(playlist: Playlist, index: Int) {
+        if (playlist.onDevice) {
+            val id = playlistDetail.value.tracks.getOrNull(index)?.id ?: return
+            return changeLocal(playlist) { it.updated(it.tracks().filterNot { t -> t.id == id }) }
+        }
+        if (disconnected()) return
         viewModelScope.launch {
-            val res = libraryRepository.removeTrackFromPlaylist(playlist, index)
-            res.onSuccess {
-                showBanner("已从歌单移除")
+            libraryRepository.removeTrackFromPlaylist(playlist, index).onSuccess {
+                collections.remove(playlist.id)
                 openPlaylist(playlist)
-                refreshLibrary(clearLocalCache = false)
-            }.onFailure { err ->
-                showBanner("移除失败：${err.message}")
-            }
+                refreshLists(playlist.sourceId)
+            }.onFailure { showBanner("移除失败：${it.message}") }
         }
     }
 
     fun renamePlaylist(playlist: Playlist, newName: String) {
-        val trimmed = newName.trim()
-        if (trimmed.isEmpty()) return
+        if (newName.isBlank()) return
+        if (playlist.onDevice) return changeLocal(playlist) { it.updated(it.tracks(), newName.trim()) }
+        if (disconnected()) return
         viewModelScope.launch {
-            val res = libraryRepository.renamePlaylist(playlist, trimmed)
-            res.onSuccess {
-                val updated = playlist.copy(name = trimmed)
-                _playlistDetail.update { it.copy(playlist = updated) }
-                showBanner("已重命名为「$trimmed」")
-                refreshLibrary(clearLocalCache = false)
-            }.onFailure { err ->
-                showBanner("重命名失败：${err.message}")
-            }
+            libraryRepository.renamePlaylist(playlist, newName.trim()).onSuccess {
+                _playlistDetail.update { it.copy(playlist = playlist.copy(name = newName.trim())) }
+                refreshLists(playlist.sourceId)
+            }.onFailure { showBanner("重命名失败：${it.message}") }
         }
     }
 
     fun deletePlaylist(playlist: Playlist, onDeleted: () -> Unit) {
         viewModelScope.launch {
-            val res = libraryRepository.deletePlaylist(playlist)
-            res.onSuccess {
-                showBanner("已删除歌单「${playlist.name}」")
-                refreshLibrary(clearLocalCache = false)
+            runCatching {
+                if (!playlist.onDevice) {
+                    check(!disconnected()) { "离线时不能删除服务器歌单" }
+                    libraryRepository.deletePlaylist(playlist).getOrThrow()
+                    refreshLists(playlist.sourceId)
+                }
+                collections.remove(playlist.id)
+                configStore.setAutoOffline(playlist.id, false)
                 onDeleted()
-            }.onFailure { err ->
-                showBanner("删除失败：${err.message}")
-            }
+            }.onFailure { showBanner("删除失败：${it.message}") }
         }
     }
 
     fun downloadTrack(track: Track) {
+        if (disconnected() || track.sourceType == SourceType.LOCAL) return
         showBanner("开始离线下载：${track.title}")
         offlineDownloadManager.enqueueDownload(track) {
             viewModelScope.launch {
@@ -1263,7 +1350,7 @@ class HeliumViewModel(
     }
 
     fun downloadTracksBatch(tracks: List<Track>, label: String) {
-        if (tracks.isEmpty()) return
+        if (tracks.isEmpty() || disconnected()) return
         showBanner("已加入离线下载队列：$label (${tracks.size} 首)")
         offlineDownloadManager.enqueueBatchDownload(tracks) {
             viewModelScope.launch {
@@ -1329,36 +1416,6 @@ class HeliumViewModel(
         viewModelScope.launch { configStore.togglePinSearchQuery(query) }
     }
 
-    fun saveQueueAsPlaylist(tracks: List<Track>) {
-        if (tracks.isEmpty()) return
-        val writable = libraryRepository.getWritablePlaylistSources()
-        if (writable.isEmpty()) {
-            showBanner("当前没有支持写入在线歌单的远程音乐源（如 Navidrome）")
-            return
-        }
-        val targetSource = writable.first()
-        val remoteIds = tracks
-            .filter { it.sourceId == targetSource.sourceId }
-            .map { it.remoteId }
-            .distinct()
-        if (remoteIds.isEmpty()) {
-            showBanner("当前队列中没有属于「${targetSource.displayName}」的歌曲")
-            return
-        }
-        val dateLabel = java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault())
-            .format(java.util.Date())
-        val name = "队列歌单 $dateLabel"
-        viewModelScope.launch {
-            val res = libraryRepository.createPlaylist(targetSource.sourceId, name, remoteIds)
-            res.onSuccess {
-                showBanner("已将 ${remoteIds.size} 首队列曲目保存为「$name」")
-                refreshLibrary(clearLocalCache = false)
-            }.onFailure { err ->
-                showBanner("保存歌单失败：${err.message}")
-            }
-        }
-    }
-
     fun clearAllOfflineDownloads() {
         viewModelScope.launch {
             offlineDownloadManager.clearAllDownloads()
@@ -1392,6 +1449,7 @@ class HeliumViewModel(
             audioCacheManager.clearCache()
             _streamCacheSizeBytes.value = audioCacheManager.getCacheSizeBytes()
             _cachedTrackIds.value = emptySet()
+            _playlistDetail.update { it.copy(cached = emptySet()) }
             showBanner("已清理流媒体播放缓存")
         }
     }
@@ -1436,7 +1494,7 @@ class HeliumViewModel(
         }
         searchJob = viewModelScope.launch {
             val prefs = preferences.value
-            val lib = _libraryState.value
+            val lib = libraryState.value
             // 1. Immediately display local + in-memory + Pinyin matches with zero wait
             val instant = libraryRepository.searchLocalInstant(
                 query = query,
@@ -1522,19 +1580,6 @@ class HeliumViewModel(
         if (tracks.isEmpty()) return
         playbackController.addTracksToQueue(tracks)
         showBanner("已将 ${tracks.size} 首加入播放队列")
-    }
-
-    fun addTracksToPlaylistBatch(playlist: Playlist, tracks: List<Track>) {
-        if (tracks.isEmpty()) return
-        viewModelScope.launch {
-            val res = libraryRepository.addTracksToPlaylist(playlist, tracks)
-            res.onSuccess {
-                showBanner("已批量添加至「${playlist.name}」")
-                refreshLibrary(clearLocalCache = false)
-            }.onFailure { err ->
-                showBanner("添加失败：${err.message}")
-            }
-        }
     }
 
     fun toggleStarred(track: Track) {
@@ -1770,45 +1815,6 @@ class HeliumViewModel(
         }
     }
 
-    fun saveAiPlaylistToServer(sourceId: String, customName: String? = null) {
-        val generated = _aiPlaylistState.value.playlist ?: return
-        val remoteIds = generated.picks
-            .map { it.track }
-            .filter { it.sourceId == sourceId }
-            .map { it.remoteId }
-            .distinct()
-        if (remoteIds.isEmpty()) {
-            showBanner("当前 AI 歌单中没有属于该远程服务器的歌曲")
-            return
-        }
-        val name = (customName?.trim()?.takeIf { it.isNotBlank() } ?: generated.title).take(48)
-        viewModelScope.launch {
-            _aiPlaylistState.update { it.copy(isSavingToServer = true, savedBanner = null) }
-            val res = libraryRepository.createPlaylist(
-                sourceId = sourceId,
-                name = name,
-                initialRemoteTrackIds = remoteIds
-            )
-            res.onSuccess {
-                _aiPlaylistState.update {
-                    it.copy(
-                        isSavingToServer = false,
-                        savedBanner = "已保存为在线歌单「$name」（${remoteIds.size} 首）"
-                    )
-                }
-                showBanner("已保存歌单「$name」至服务器")
-                refreshLibrary(clearLocalCache = false)
-            }.onFailure { err ->
-                _aiPlaylistState.update {
-                    it.copy(
-                        isSavingToServer = false,
-                        error = "保存歌单失败：${err.message}"
-                    )
-                }
-            }
-        }
-    }
-
     fun generateAiListeningInsight() {
         val prefs = preferences.value
         if (!prefs.hasDeepSeekConfigured) {
@@ -1923,6 +1929,35 @@ class HeliumViewModel(
             configStore.setHomeSectionOrder(com.helium.musicplayer.core.model.HomeSectionKind.entries)
             configStore.setHiddenHomeSections(emptySet())
             showBanner("已恢复默认首页布局")
+        }
+    }
+
+    fun transferLists(resolver: android.content.ContentResolver, uri: android.net.Uri, restore: Boolean, export: List<Track>? = null) {
+        viewModelScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    if (restore) {
+                        val lists = checkNotNull(resolver.openInputStream(uri)).bufferedReader().use { reader ->
+                            val buffer = CharArray(8192)
+                            val text = StringBuilder()
+                            while (true) {
+                                val count = reader.read(buffer)
+                                if (count < 0) break
+                                require(text.length + count <= 32 * 1024 * 1024)
+                                text.append(buffer, 0, count)
+                            }
+                            decodeLists(text.toString())
+                        }
+                        collections.restore(lists)
+                        "已恢复 ${lists.size} 个本地歌单，原有歌单已保留"
+                    } else {
+                        val data = if (export != null) m3u(export) else encodeLists(deviceRows.value)
+                        checkNotNull(resolver.openOutputStream(uri, "wt")).bufferedWriter().use { it.write(data) }
+                        "导出成功"
+                    }
+                }
+            }
+            showBanner(result.getOrElse { "操作失败，请检查文件格式和读写权限" })
         }
     }
 
@@ -2112,33 +2147,6 @@ class HeliumViewModel(
         showBanner("已替换歌词（$sourceName）")
     }
 
-    fun saveBucketAsPlaylist(title: String, tracks: List<Track>) {
-        val writable = libraryRepository.getWritablePlaylistSources()
-        if (writable.isEmpty()) {
-            showBanner("当前没有支持写入在线歌单的远程音乐源（如 Navidrome）")
-            return
-        }
-        val targetSource = writable.first()
-        val matchingRemoteIds = tracks
-            .filter { it.sourceId == targetSource.sourceId }
-            .map { it.remoteId }
-            .distinct()
-        if (matchingRemoteIds.isEmpty()) {
-            showBanner("该分类中没有属于「${targetSource.displayName}」的歌曲可保存")
-            return
-        }
-        val cleanName = title.replace(Regex("^[🌙🚇🌿☕📼🎹⚡🎵\\s]+"), "").trim().ifBlank { "我的精选歌单" }
-        viewModelScope.launch {
-            val res = libraryRepository.createPlaylist(targetSource.sourceId, cleanName, matchingRemoteIds)
-            res.onSuccess {
-                showBanner("已保存「$cleanName」(${matchingRemoteIds.size} 首) 至 ${targetSource.displayName}")
-                refreshLibrary(clearLocalCache = false)
-            }.onFailure { err ->
-                showBanner("保存失败：${err.message}")
-            }
-        }
-    }
-
     fun updateMetadataEnrichConfig(
         enabled: Boolean? = null,
         covers: Boolean? = null,
@@ -2205,6 +2213,7 @@ class HeliumViewModel(
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return HeliumViewModel(
+                collections = container.collections,
                 configStore = container.serverConfigStore,
                 localSource = container.localMusicSource,
                 libraryRepository = container.libraryRepository,

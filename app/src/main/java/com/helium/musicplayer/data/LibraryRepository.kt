@@ -223,8 +223,7 @@ class LibraryRepository(
                         if (artists.isNotEmpty()) dao.upsertArtists(artists.map { it.toCachedEntity(now) })
                     }
                     if (playlistsRes.isSuccess) {
-                        dao.deletePlaylistsForSource(source.sourceId)
-                        if (playlists.isNotEmpty()) dao.upsertPlaylists(playlists.map { it.toCachedEntity(now) })
+                        dao.replacePlaylists(source.sourceId, playlists.map { it.toCachedEntity(now) })
                     }
                 }
 

@@ -75,12 +75,15 @@ class AppContainer(context: Context) {
         }
     }
 
+    val collections = androidx.room.Room.databaseBuilder(appContext,
+        com.helium.musicplayer.data.CollectionDatabase::class.java, "user-playlists.db").build().lists()
     val database: HeliumDatabase = HeliumDatabase.create(appContext)
     val networkMonitor: NetworkQualityMonitor = NetworkQualityMonitor(appContext)
     val audioCacheManager: AudioCacheManager = AudioCacheManager(appContext)
     val equalizerController: EqualizerController = EqualizerController()
 
     val offlineDownloadManager: OfflineDownloadManager = OfflineDownloadManager(
+        audioCache = audioCacheManager,
         context = appContext,
         httpClient = httpClient,
         cacheDao = database.libraryCacheDao(),

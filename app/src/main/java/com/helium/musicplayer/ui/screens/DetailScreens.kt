@@ -1,6 +1,8 @@
 package com.helium.musicplayer.ui.screens
 
 import androidx.compose.foundation.background
+import com.helium.musicplayer.data.onDevice
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.verticalScroll
@@ -738,6 +740,14 @@ private fun ArtistAvatarPickerSheet(
 @OptIn(UnstableSaltUiApi::class)
 @Composable
 fun PlaylistDetailScreen(
+    pureOffline: Boolean,
+    candidates: List<Track>,
+    onExport: (android.net.Uri, List<Track>) -> Unit,
+    onCopy: (Playlist, List<Track>) -> Unit,
+    onArrange: (Playlist, List<Track>, String?) -> Unit,
+    onAdd: (Track) -> Unit,
+    wifiOnly: Boolean,
+    onWifi: (Boolean) -> Unit,
     autoOffline: Boolean,
     onAutoOffline: () -> Unit,
     state: PlaylistDetailUiState,
@@ -764,6 +774,30 @@ fun PlaylistDetailScreen(
     modifier: Modifier = Modifier
 ) {
     val playlist = state.playlist
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var reveal by remember(playlist?.id, isOfflineOrDisconnected) { mutableStateOf(false) }
+    var manage by remember(playlist?.id) { mutableStateOf(false) }
+    var download by remember(playlist?.id) { mutableStateOf(false) }
+    val exportable = remember(state.tracks) { state.tracks.filter { it.isDownloadedOffline || (it.sourceId == "local" && it.streamUrl.isNotBlank()) } }
+    val export = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("audio/x-mpegurl")
+    ) { uri -> if (uri != null) onExport(uri, exportable) }
+    var arrange by remember(playlist?.id) { mutableStateOf(false) }
+    val canEdit = state.canEdit && (playlist?.onDevice == true || !isOfflineOrDisconnected)
+    val cached = if (isOfflineOrDisconnected) state.cached else state.cached + cachedTrackIds
+    val playable = remember(state.tracks, cached, state.unavailable, isOfflineOrDisconnected) {
+        state.tracks.filter { it.isDownloadedOffline || (it.id !in state.unavailable &&
+            (it.sourceType == com.helium.musicplayer.core.model.SourceType.LOCAL || it.id in cached || !isOfflineOrDisconnected)) }
+    }
+    val allowed = remember(playable) { playable.map { it.id }.toSet() }
+    val hidden = state.tracks.size - playable.size
+    val queue = if (pureOffline) state.tracks.filter { it.id !in state.unavailable || it.isDownloadedOffline } else playable
+    fun playList(songs: List<Track>, selected: Int? = null) {
+        val start = selected ?: songs.indexOfFirst { it.id in allowed }
+        if (start in songs.indices) onPlayTracks(songs, start)
+    }
+    val pending = remember(state.tracks, state.unavailable, activeDownloads.keys) { state.tracks.distinctBy { it.id }.filter { it.sourceType != com.helium.musicplayer.core.model.SourceType.LOCAL &&
+        !it.isDownloadedOffline && it.id !in activeDownloads && it.id !in state.unavailable } }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var renameText by remember(playlist) { mutableStateOf(playlist?.name.orEmpty()) }
@@ -795,94 +829,95 @@ fun PlaylistDetailScreen(
                                 .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (state.tracks.isNotEmpty()) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Button(
-                                        onClick = { onPlayTracks(state.tracks, 0) },
-                                        text = "播放全部 (${state.tracks.size})",
-                                        type = ButtonType.Highlight,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Button(
-                                        onClick = { onPlayTracks(state.tracks.shuffled(), 0) },
-                                        text = "随机播放",
-                                        type = ButtonType.Sub,
-                                        modifier = Modifier.weight(1f)
-                                    )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(playlist.sourceName + " · 共 ${state.tracks.size} 首", fontWeight = FontWeight.Bold)
+                                    Text(when {
+                                        state.error != null -> state.error
+                                        isOfflineOrDisconnected -> "离线可播 ${playable.size} 首"
+                                        state.tracks.isEmpty() -> "从歌曲菜单或曲库多选添加歌曲"
+                                        else -> if (playlist.onDevice) playlist.comment ?: "本地歌单" else "在线歌单"
+                                    }, color = SaltTheme.colors.subText, fontSize = 13.sp)
                                 }
-                                Button(
-                                    onClick = { onDownloadAll(state.tracks, playlist.name) },
-                                    text = "离线下载整张歌单",
-                                    type = ButtonType.Sub,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Button(
-                                    onClick = onAutoOffline,
-                                    text = if (autoOffline) "自动补齐下载已开启 · 关闭" else "自动下载歌单新增歌曲",
-                                    type = ButtonType.Sub,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                                Box {
+                                    IconButton({ manage = true }) { Icon(Icons.Rounded.MoreVert, "管理歌单", tint = SaltTheme.colors.text) }
+                                    androidx.compose.material3.DropdownMenu(manage, { manage = false }, containerColor = SaltTheme.colors.subBackground) {
+                                        if (state.tracks.isNotEmpty()) {
+                                            androidx.compose.material3.DropdownMenuItem({ Text("复制到新歌单") }, {
+                                                manage = false; onCopy(playlist, state.tracks)
+                                            })
+                                            if (exportable.isNotEmpty()) androidx.compose.material3.DropdownMenuItem({
+                                                Text("导出 M3U8 · 本机 ${exportable.size} 首")
+                                            }, { manage = false; export.launch(playlist.name + ".m3u8") })
+                                            if (playlist.onDevice) androidx.compose.material3.DropdownMenuItem({ Text("编辑歌曲与封面") }, {
+                                                manage = false; arrange = true
+                                            })
+                                        }
+                                        if (canEdit) {
+                                            androidx.compose.material3.DropdownMenuItem({ Text("重命名") }, {
+                                                manage = false; renameText = playlist.name; showRenameDialog = true
+                                            })
+                                            androidx.compose.material3.DropdownMenuItem({ Text("删除歌单", color = androidx.compose.ui.graphics.Color(0xffcc4848)) }, {
+                                                manage = false; showDeleteDialog = true
+                                            })
+                                        }
+                                        if (!canEdit && state.tracks.isEmpty()) androidx.compose.material3.DropdownMenuItem({ Text("只读歌单") }, {}, enabled = false)
+                                    }
+                                }
                             }
-                            if (state.canEdit) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Button(
-                                        onClick = {
-                                            renameText = playlist.name
-                                            showRenameDialog = true
-                                        },
-                                        text = "重命名歌单",
-                                        type = ButtonType.Sub,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Button(
-                                        onClick = { showDeleteDialog = true },
-                                        text = "删除歌单",
-                                        type = ButtonType.Sub,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
+                            if (playable.isNotEmpty()) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(onClick = { playList(queue) }, text = "播放全部 · ${playable.size}", type = ButtonType.Highlight, modifier = Modifier.weight(1f))
+                                Button(onClick = { playList(queue.shuffled()) }, text = "随机播放", type = ButtonType.Sub, modifier = Modifier.weight(1f))
+                            }
+                            if (hidden > 0) Text(if (reveal) "隐藏 $hidden 首不可播放歌曲" else "已隐藏 $hidden 首不可播放歌曲  ·  查看全部",
+                                modifier = Modifier.fillMaxWidth().clickable { reveal = !reveal }.padding(vertical = 9.dp), color = SaltTheme.colors.highlight)
+                            if (!isOfflineOrDisconnected && state.tracks.any { it.sourceId != "local" }) {
+                                Text("↓  整单离线 · 待下载 ${pending.size} 首" + if (autoOffline) " · 自动补齐" else "",
+                                    Modifier.fillMaxWidth().clickable { download = true }.padding(vertical = 8.dp), color = SaltTheme.colors.highlight)
                             }
                         }
                     }
                 }
             }
 
-            itemsIndexed(state.tracks, key = { idx, t -> "${idx}_${t.id}" }) { index, track ->
+            itemsIndexed(if (reveal) state.tracks else playable, key = { idx, t -> "${idx}_${t.id}" }) { index, track ->
                 Column(
                     modifier = Modifier
                         .padding(horizontal = 12.dp)
                         .background(SaltTheme.colors.subBackground)
                 ) {
-                    val isCached = track.id in cachedTrackIds
-                    val isDimmed = isOfflineOrDisconnected &&
-                        track.sourceType != com.helium.musicplayer.core.model.SourceType.LOCAL &&
-                        !track.isDownloadedOffline &&
-                        !isCached
+                    val isCached = track.id in cached
+                    val unavailable = track.id !in allowed
+                    val reason = if (track.id in state.unavailable) "文件或音乐源不可用" else "未下载或未完整缓存"
                     TrackRow(
+                        modifier = Modifier.graphicsLayer { alpha = if (unavailable) 0.52f else 1f },
+                        subtitle = if (unavailable) "${track.artist} · $reason" else null,
+                        onAddToPlaylist = { onAdd(track) },
                         track = track,
                         isCurrent = track.id == currentTrackId,
                         isPlaying = isPlaying,
                         isStreamCached = isCached,
                         showCacheBadge = showCacheBadges,
-                        isDimmedOffline = isDimmed,
+
                         downloadProgress = activeDownloads[track.id],
-                        onClick = { onPlayTracks(state.tracks, index) },
-                        onToggleStar = { onToggleStar(track) },
-                        onPlayNext = { onPlayNext(track) },
-                        onAddToQueue = { onAddToQueue(track) },
-                        onDownloadOffline = { onDownloadTrack(track) },
+                        onClick = {
+                            if (unavailable) android.widget.Toast.makeText(context, reason, android.widget.Toast.LENGTH_SHORT).show()
+                            else {
+                                val shown = if (reveal) state.tracks else playable
+                                val occurrence = shown.take(index).count { it.id == track.id }
+                                playList(queue, queue.indices.filter { queue[it].id == track.id }.getOrNull(occurrence))
+                            }
+                        },
+                        onToggleStar = if (isOfflineOrDisconnected || track.id in state.unavailable) null else ({ onToggleStar(track) }),
+                        onPlayNext = if (unavailable) null else ({ onPlayNext(track) }),
+                        onAddToQueue = if (unavailable) null else ({ onAddToQueue(track) }),
+                        onDownloadOffline = if (isOfflineOrDisconnected || track.id in state.unavailable) null else ({ onDownloadTrack(track) }),
                         onDeleteOffline = { onDeleteOffline(track.id) },
                         onShowSpecs = { onShowSpecs(track) },
-                        onStartTrackMix = { onStartTrackMix(track) },
-                        onStartArtistMix = { onStartArtistMix(track.artist) },
-                        onRemoveFromPlaylist = if (state.canEdit && playlist != null) {
-                            { onRemoveTrackAt(playlist, index) }
+                        onStartTrackMix = if (isOfflineOrDisconnected || track.id in state.unavailable) null else ({ onStartTrackMix(track) }),
+                        onStartArtistMix = if (isOfflineOrDisconnected || track.id in state.unavailable) null else ({ onStartArtistMix(track.artist) }),
+                        onRemoveFromPlaylist = if (canEdit && playlist != null) {
+                            { onRemoveTrackAt(playlist, if (reveal) index else state.tracks.indices.filter { state.tracks[it].id in allowed }[index]) }
                         } else null
                     )
                     if (index < state.tracks.lastIndex) {
@@ -893,7 +928,34 @@ fun PlaylistDetailScreen(
         }
     }
 
-    if (showRenameDialog && playlist != null) {
+    if (arrange && playlist != null) ArrangeDialog(state.tracks, state.unavailable, candidates, { arrange = false }) { songs, cover ->
+        onArrange(playlist, songs, cover)
+        arrange = false
+    }
+    if (download && playlist != null && !isOfflineOrDisconnected) {
+        var auto by remember { mutableStateOf(autoOffline) }
+        var wifi by remember { mutableStateOf(wifiOnly) }
+        val estimate = pending.sumOf { (it.bitRateKbps ?: 0).toLong() * it.durationMs / 8 }
+        AlertDialog(onDismissRequest = { download = false }, containerColor = SaltTheme.colors.subBackground,
+            title = { Text("整单离线", fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    Text("本地 ${state.tracks.count { it.sourceId == "local" }} 首 · 已下载 ${state.tracks.count { it.isDownloadedOffline }} 首")
+                    Text("待下载 ${pending.size} 首" + if (estimate > 0 && pending.all { it.bitRateKbps != null }) " · 约 ${com.helium.musicplayer.ui.components.formatFileSize(estimate)}" else "")
+                    if (state.unavailable.isNotEmpty()) Text("已跳过不可用的音乐源", color = SaltTheme.colors.subText)
+                    Row(verticalAlignment = Alignment.CenterVertically) { androidx.compose.material3.Checkbox(auto, { auto = it }); Text("自动补齐新增歌曲") }
+                    Row(verticalAlignment = Alignment.CenterVertically) { androidx.compose.material3.Checkbox(wifi, { wifi = it }); Text("仅 Wi-Fi 下载（全局）") }
+                }
+            }, confirmButton = { TextButton({
+                if (wifi != wifiOnly) onWifi(wifi)
+                if (auto != autoOffline) onAutoOffline()
+                if (!auto || autoOffline) onDownloadAll(pending, playlist.name)
+                download = false
+            }) { Text(if (pending.isEmpty()) "保存" else "开始下载", color = SaltTheme.colors.highlight) } },
+            dismissButton = { TextButton({ download = false }) { Text("取消") } })
+    }
+
+    if (showRenameDialog && playlist != null && canEdit) {
         AlertDialog(
             onDismissRequest = { showRenameDialog = false },
             containerColor = SaltTheme.colors.subBackground,
@@ -925,12 +987,13 @@ fun PlaylistDetailScreen(
         )
     }
 
-    if (showDeleteDialog && playlist != null) {
+    if (showDeleteDialog && playlist != null && canEdit) {
         AlertDialog(
             onDismissRequest = { showDeleteDialog = false },
             containerColor = SaltTheme.colors.subBackground,
             title = { Text("删除歌单", fontWeight = FontWeight.Bold) },
-            text = { Text("确定要从服务器删除歌单「${playlist.name}」吗？") },
+            text = { Text(if (playlist.onDevice) "删除本地歌单「${playlist.name}」？歌曲文件和服务器歌单都会保留。"
+                else "确定从「${playlist.sourceName}」删除歌单「${playlist.name}」吗？") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -964,4 +1027,59 @@ internal fun artistSongs(artist: Artist, album: Album?, library: List<Track>, fe
         if (!song.albumId.isNullOrBlank()) song.albumId == album.remoteId
         else song.album.equals(album.title, true) && song.artist.equals(artist.name, true)
     }.sortedWith(compareBy({ it.discNumber ?: 1 }, { it.trackNumber ?: Int.MAX_VALUE }))
+}
+
+@OptIn(com.moriafly.salt.ui.UnstableSaltUiApi::class)
+@Composable
+private fun ArrangeDialog(initial: List<Track>, missing: Set<String>, candidates: List<Track>, close: () -> Unit, save: (List<Track>, String?) -> Unit) {
+    var list by remember { mutableStateOf(initial) }
+    var replace by remember { mutableStateOf<Track?>(null) }
+    replace?.let { old ->
+        var query by remember { mutableStateOf(old.title) }
+        val hits = remember(query, list, candidates) {
+            val used = list.map { it.id }.toSet()
+            candidates.filter { it.id !in used && (it.title.contains(query, true) || it.artist.contains(query, true)) }
+        }
+        AlertDialog(onDismissRequest = { replace = null }, containerColor = SaltTheme.colors.subBackground,
+            title = { Text("重新关联 · ${old.title}") },
+            text = {
+                Column {
+                    ItemEdit(text = query, onChange = { query = it }, hint = "搜索当前曲库")
+                    LazyColumn {
+                        if (hits.isEmpty()) item { Text("当前曲库没有可选歌曲", color = SaltTheme.colors.subText) }
+                        itemsIndexed(hits) { _, song ->
+                            Column(Modifier.fillMaxWidth().clickable {
+                                list = list.map { if (it.id == old.id) song else it }
+                                replace = null
+                            }.padding(vertical = 12.dp)) {
+                                Text(song.title)
+                                Text("${song.artist} · ${song.album} · ${song.sourceName}", fontSize = 12.sp, color = SaltTheme.colors.subText)
+                            }
+                        }
+                    }
+                }
+            }, confirmButton = { TextButton({ replace = null }) { Text("取消") } })
+        return
+    }
+    var cover by remember { mutableStateOf<String?>(null) }
+    AlertDialog(onDismissRequest = close, containerColor = SaltTheme.colors.subBackground,
+        title = { Text("编辑歌单 · ${list.size} 首", fontWeight = FontWeight.Bold) },
+        text = {
+            LazyColumn(Modifier.fillMaxWidth()) {
+                itemsIndexed(list, key = { _, t -> t.id }) { i,t ->
+                    Column(Modifier.padding(vertical = 6.dp)) {
+                        Text(t.title, maxLines = 1, fontWeight = FontWeight.Bold)
+                        if (t.id in missing) Text("音乐源不可用 · 重新关联", Modifier.clickable { replace = t }.padding(vertical = 8.dp),
+                            color = SaltTheme.colors.highlight, fontSize = 13.sp)
+                        Row {
+                            TextButton({ cover = t.id }) { Text(if (cover == t.id) "已选封面" else "设封面", fontSize = 12.sp) }
+                            for (d in listOf(-1,1)) TextButton({ list = list.toMutableList().apply { add(i+d, removeAt(i)) } },
+                                modifier = Modifier.weight(1f), enabled = i+d in list.indices) { Text(if (d < 0) "↑" else "↓") }
+                            TextButton({ list = list - t }) { Text("移除", fontSize = 12.sp) }
+                        }
+                    }
+                }
+            }
+        }, confirmButton = { TextButton({ save(list, cover) }) { Text("保存", color = SaltTheme.colors.highlight) } },
+        dismissButton = { TextButton(close) { Text("取消") } })
 }

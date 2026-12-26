@@ -30,6 +30,9 @@ class NavidromeMusicSource(
     override val sourceId: String = config.id
     override val sourceType: SourceType = SourceType.NAVIDROME
     override val displayName: String = config.name.ifBlank { "Navidrome" }
+    fun rebind(track: Track) = track.copy(streamUrl = api.buildStreamUrl(track.remoteId),
+        sourceName = displayName, coverArtUrl = api.buildCoverArtUrl(track.coverArtKey ?: track.albumId ?: track.remoteId))
+
     override val supportsPlaylistWrite: Boolean = true
 
     override suspend fun testConnection(): Result<String> = runCatching {

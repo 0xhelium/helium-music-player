@@ -48,6 +48,7 @@ class OfflineDownloadManager(
     private val context: Context,
     private val httpClient: OkHttpClient,
     private val cacheDao: LibraryCacheDao,
+    private val audioCache: com.helium.musicplayer.player.AudioCacheManager? = null,
     private val networkMonitor: NetworkQualityMonitor? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -247,88 +248,98 @@ class OfflineDownloadManager(
         )
 
         val result = runCatching {
-            val reqBuilder = Request.Builder().url(track.streamUrl).get()
-            if (existingBytes > 0L) {
-                reqBuilder.header("Range", "bytes=$existingBytes-")
-            }
-            val call = httpClient.newCall(reqBuilder.build())
-            activeCalls[track.id] = call
-
-            call.execute().use { resp ->
-                if (!resp.isSuccessful && resp.code != 206) {
-                    // If Range was not satisfiable (416), delete corrupt partial file so retry starts fresh
-                    if (resp.code == 416) runCatching { tmpFile.delete() }
-                    error("HTTP ${resp.code} ${resp.message}")
+            val cached = File(tmpFile.parentFile, tmpFile.name + ".cached")
+            val copied = try {
+                if (audioCache?.copyComplete(track, cached) == true) {
+                    if (!isActive) throw CancellationException("Download cancelled")
+                    cached.renameTo(tmpFile)
+                } else false
+            } finally { cached.delete() }
+            if (!copied) {
+                val reqBuilder = Request.Builder().url(track.streamUrl).get()
+                if (existingBytes > 0L) {
+                    reqBuilder.header("Range", "bytes=$existingBytes-")
                 }
-                val isPartialAppend = resp.code == 206 && existingBytes > 0L
-                val rangedSize = if (resp.code == 206) {
-                    val range = resp.header("Content-Range").orEmpty()
-                    val total = range.substringAfterLast('/').toLongOrNull()
-                    if (total == null || !range.startsWith("bytes $existingBytes-")) {
-                        tmpFile.delete()
-                        error("服务器返回的断点不匹配，请重新下载")
+                val call = httpClient.newCall(reqBuilder.build())
+                activeCalls[track.id] = call
+
+                call.execute().use { resp ->
+                    if (!resp.isSuccessful && resp.code != 206) {
+                        // If Range was not satisfiable (416), delete corrupt partial file so retry starts fresh
+                        if (resp.code == 416) runCatching { tmpFile.delete() }
+                        error("HTTP ${resp.code} ${resp.message}")
                     }
-                    total
-                } else null
-                val body = resp.body ?: error("响应体为空")
-                val contentLen = body.contentLength()
-                val totalBytes = when {
-                    rangedSize != null -> rangedSize
-                    contentLen <= 0L -> -1L
-                    isPartialAppend -> existingBytes + contentLen
-                    else -> contentLen
-                }
-                var written = if (isPartialAppend) existingBytes else 0L
+                    val isPartialAppend = resp.code == 206 && existingBytes > 0L
+                    val rangedSize = if (resp.code == 206) {
+                        val range = resp.header("Content-Range").orEmpty()
+                        val total = range.substringAfterLast('/').toLongOrNull()
+                        if (total == null || !range.startsWith("bytes $existingBytes-")) {
+                            tmpFile.delete()
+                            error("服务器返回的断点不匹配，请重新下载")
+                        }
+                        total
+                    } else null
+                    val body = resp.body ?: error("响应体为空")
+                    val contentLen = body.contentLength()
+                    val totalBytes = when {
+                        rangedSize != null -> rangedSize
+                        contentLen <= 0L -> -1L
+                        isPartialAppend -> existingBytes + contentLen
+                        else -> contentLen
+                    }
+                    var written = if (isPartialAppend) existingBytes else 0L
 
-                body.byteStream().use { input ->
-                    FileOutputStream(tmpFile, isPartialAppend).use { out ->
-                        val buf = ByteArray(16 * 1024)
-                        var lastUiUpdateMs = 0L
-                        while (isActive) {
-                            val read = input.read(buf)
-                            if (read <= 0) break
-                            out.write(buf, 0, read)
-                            written += read
-                            val now = System.currentTimeMillis()
-                            if (now - lastUiUpdateMs >= 120L) {
-                                lastUiUpdateMs = now
-                                val fraction = if (totalBytes > 0L) {
-                                    (written.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-                                } else 0f
-                                _activeDownloads.update { it + (track.id to fraction) }
-                                updateTask(
-                                    OfflineDownloadTask(
-                                        track = track,
-                                        status = OfflineDownloadStatus.DOWNLOADING,
-                                        progress = fraction,
-                                        bytesDownloaded = written,
-                                        totalBytes = totalBytes
+                    body.byteStream().use { input ->
+                        FileOutputStream(tmpFile, isPartialAppend).use { out ->
+                            val buf = ByteArray(16 * 1024)
+                            var lastUiUpdateMs = 0L
+                            while (isActive) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                out.write(buf, 0, read)
+                                written += read
+                                val now = System.currentTimeMillis()
+                                if (now - lastUiUpdateMs >= 120L) {
+                                    lastUiUpdateMs = now
+                                    val fraction = if (totalBytes > 0L) {
+                                        (written.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                                    } else 0f
+                                    _activeDownloads.update { it + (track.id to fraction) }
+                                    updateTask(
+                                        OfflineDownloadTask(
+                                            track = track,
+                                            status = OfflineDownloadStatus.DOWNLOADING,
+                                            progress = fraction,
+                                            bytesDownloaded = written,
+                                            totalBytes = totalBytes
+                                        )
                                     )
-                                )
+                                }
                             }
                         }
                     }
+                    if (!isActive) throw CancellationException("Download paused or cancelled")
+                    check(written > 0 && (totalBytes < 0 || written == totalBytes)) { "文件不完整，请继续下载" }
                 }
-                if (!isActive) throw CancellationException("Download paused or cancelled")
-                check(written > 0 && (totalBytes < 0 || written == totalBytes)) { "文件不完整，请继续下载" }
-                if (targetFile.exists()) targetFile.delete()
-                if (!tmpFile.renameTo(targetFile)) {
-                    tmpFile.copyTo(targetFile, overwrite = true)
-                    tmpFile.delete()
-                }
-                cacheDao.upsertOfflineTrack(
-                    OfflineTrackEntity(
-                        trackId = track.id,
-                        sourceId = track.sourceId,
-                        title = track.title,
-                        artist = track.artist,
-                        album = track.album,
-                        localPath = targetFile.absolutePath,
-                        fileSizeBytes = targetFile.length(),
-                        downloadedAt = System.currentTimeMillis()
-                    )
-                )
             }
+            if (!isActive) throw CancellationException()
+            if (targetFile.exists()) targetFile.delete()
+            if (!tmpFile.renameTo(targetFile)) {
+                tmpFile.copyTo(targetFile, overwrite = true)
+                tmpFile.delete()
+            }
+            cacheDao.upsertOfflineTrack(
+                OfflineTrackEntity(
+                    trackId = track.id,
+                    sourceId = track.sourceId,
+                    title = track.title,
+                    artist = track.artist,
+                    album = track.album,
+                    localPath = targetFile.absolutePath,
+                    fileSizeBytes = targetFile.length(),
+                    downloadedAt = System.currentTimeMillis()
+                )
+            )
         }
 
         _activeDownloads.update { it - track.id }

@@ -1,6 +1,7 @@
 package com.helium.musicplayer.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -69,16 +70,21 @@ fun PlaylistsTabScreen(
     hasActiveTrack: Boolean = false,
     onOpenSearch: () -> Unit = {},
     onOpenPlaylist: (Playlist) -> Unit,
-    onCreatePlaylist: (String, String) -> Unit,
+    onCreatePlaylist: () -> Unit,
+    onSaveRule: (com.helium.musicplayer.data.SmartRule) -> Unit,
+    pinned: Set<String>,
+    pin: (Playlist) -> Unit,
+    swap: (String, String) -> Unit,
     onPlayMix: (MixKind) -> Unit,
     onOpenAiPlaylist: () -> Unit,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var showCreateDialog by remember { mutableStateOf(false) }
-    var newName by remember { mutableStateOf("") }
-    var selectedSourceId by remember(writableSources) { mutableStateOf(writableSources.firstOrNull()?.first.orEmpty()) }
-
+    val prefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("playlist_ui", 0)
+    var grid by remember { mutableStateOf(prefs.getBoolean("grid", false)) }
+    val groups = playlists.groupBy { it.sourceId }
+    var source by remember(groups.keys) { mutableStateOf<String?>(null) }
+    var collapsed by remember { mutableStateOf(prefs.getStringSet("collapsed", emptySet()).orEmpty().toSet()) }
     val corners = LocalHeliumCorners.current
     val cardShape = corners.cardShape
 
@@ -103,11 +109,7 @@ fun PlaylistsTabScreen(
             }
             if (writableSources.isNotEmpty()) {
                 IconButton(
-                    onClick = {
-                        newName = ""
-                        selectedSourceId = writableSources.first().first
-                        showCreateDialog = true
-                    }
+                    onClick = onCreatePlaylist
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Add,
@@ -120,7 +122,7 @@ fun PlaylistsTabScreen(
                 var menu by remember { mutableStateOf(false) }
                 IconButton({ menu = true }) { Icon(Icons.Rounded.MoreVert, "更多", tint = SaltTheme.colors.text) }
                 DropdownMenu(menu, { menu = false }, containerColor = SaltTheme.colors.subBackground) {
-                    DropdownMenuItem({ Text("听歌记录备份") }, { menu = false; onBackup() })
+                    DropdownMenuItem({ Text("歌单与听歌记录备份") }, { menu = false; onBackup() })
                     DropdownMenuItem({ Text("刷新歌单") }, { menu = false; onRefresh() })
                 }
             }
@@ -154,128 +156,83 @@ fun PlaylistsTabScreen(
                             Text(rule.name, fontWeight = FontWeight.SemiBold)
                             Text(rule.order.label + if (rule.limit > 0) " · 最多 ${rule.limit} 首" else " · 动态更新", color = SaltTheme.colors.subText)
                         }
+                        Text("存为歌单", Modifier.clickable { onSaveRule(rule) }.padding(10.dp), fontSize = 13.sp,
+                            color = SaltTheme.colors.highlight)
                         Icon(Icons.Rounded.PlayArrow, "播放", tint = SaltTheme.colors.highlight)
                     }
                 }
-                ItemOuterTitle(text = "我的歌单 (${playlists.size})")
-            }
-
-            if (playlists.isEmpty()) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                                contentDescription = null,
-                                tint = SaltTheme.colors.subText,
-                                modifier = Modifier.size(36.dp)
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = "暂无在线歌单，点击右上角 + 可直接在 Navidrome 新建",
-                                color = SaltTheme.colors.subText,
-                                style = SaltTheme.textStyles.sub
-                            )
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("我的歌单 · ${playlists.size}", Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                    Box {
+                        var opened by remember { mutableStateOf(false) }
+                        Text((groups[source]?.firstOrNull()?.sourceName ?: "全部") + " ▾", Modifier.clickable { opened = true }.padding(10.dp), fontSize = 13.sp)
+                        DropdownMenu(opened, { opened = false }, containerColor = SaltTheme.colors.subBackground) {
+                            DropdownMenuItem({ Text("全部来源") }, { source = null; opened = false })
+                            groups.forEach { (id, items) ->
+                                DropdownMenuItem({ Text(items.first().sourceName) }, { source = id; opened = false })
+                            }
                         }
                     }
+                    TextButton({ grid = !grid; prefs.edit().putBoolean("grid", grid).apply() }) {
+                        Text(if (grid) "列表" else "网格", color = SaltTheme.colors.highlight)
+                    }
                 }
-            } else {
-                itemsIndexed(playlists, key = { _, p -> p.id }) { index, playlist ->
-                    Column(
-                        modifier = Modifier
-                            .padding(horizontal = 14.dp)
-                            .background(SaltTheme.colors.subBackground)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onOpenPlaylist(playlist) }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            CoverArt(
-                                url = playlist.coverArtUrl,
-                                cacheKey = playlist.coverArtKey?.let { "cover:${playlist.sourceId}:$it" },
-                                contentDescription = playlist.name,
-                                cornerRadius = 6.dp,
-                                modifier = Modifier.size(48.dp)
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = playlist.name,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${playlist.songCount} 首歌曲",
-                                    color = SaltTheme.colors.subText,
-                                    style = SaltTheme.textStyles.sub
-                                )
+            }
+            if (playlists.isEmpty()) item {
+                Text("＋  创建第一张歌单", Modifier.fillMaxWidth().clickable { onCreatePlaylist() }.padding(24.dp),
+                    color = SaltTheme.colors.highlight)
+            }
+            groups.forEach { (id, group) ->
+                if (source != null && id != source) return@forEach
+                item(key = "section:$id") {
+                    Row(Modifier.fillMaxWidth().clickable {
+                        collapsed = if (id in collapsed) collapsed - id else collapsed + id
+                        prefs.edit().putStringSet("collapsed", collapsed).apply()
+                    }.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Text("${group.first().sourceName} · ${group.size}", Modifier.weight(1f), color = SaltTheme.colors.subText)
+                        Text(if (id in collapsed) "展开" else "收起", fontSize = 12.sp, color = SaltTheme.colors.subText)
+                    }
+                }
+                if (id !in collapsed) {
+                    val columns = if (grid) 2 else 1
+                    itemsIndexed(group.chunked(columns), key = { _, row -> "group:${row.first().id}" }) { index, row ->
+                        Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            row.forEachIndexed { column, p ->
+                                val i = index * columns + column
+                                Column(Modifier.weight(1f).clip(cardShape).background(SaltTheme.colors.subBackground)
+                                    .clickable { onOpenPlaylist(p) }.padding(10.dp)) {
+                                    if (grid) CoverArt(url = p.coverArtUrl, contentDescription = p.name,
+                                        modifier = Modifier.fillMaxWidth().aspectRatio(1f))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (!grid) {
+                                            CoverArt(url = p.coverArtUrl, contentDescription = p.name, modifier = Modifier.size(48.dp))
+                                            Spacer(Modifier.width(12.dp))
+                                        }
+                                        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+                                            Text(p.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text((if (p.id in pinned) "置顶 · " else "") + "${p.songCount} 首" +
+                                                if (p.comment == "混合来源") " · 混合" else "", fontSize = 12.sp, color = SaltTheme.colors.subText)
+                                        }
+                                        if (id == "local") Box {
+                                            var menu by remember(p.id) { mutableStateOf(false) }
+                                            IconButton({ menu = true }) { Icon(Icons.Rounded.MoreVert, "管理歌单", tint = SaltTheme.colors.subText) }
+                                            DropdownMenu(menu, { menu = false }, containerColor = SaltTheme.colors.subBackground) {
+                                                DropdownMenuItem({ Text(if (p.id in pinned) "取消置顶" else "置顶") }, { menu = false; pin(p) })
+                                                for (offset in listOf(-1, 1)) {
+                                                    val other = group.getOrNull(i + offset)
+                                                    if (other != null && (p.id in pinned) == (other.id in pinned))
+                                                        DropdownMenuItem({ Text(if (offset < 0) "上移" else "下移") }, { menu = false; swap(p.id, other.id) })
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                            SourceChipBadge(
-                                sourceType = playlist.sourceType,
-                                label = playlist.sourceName
-                            )
-                        }
-                        if (index < playlists.lastIndex) {
-                            ItemDivider(startIndent = 72.dp)
+                            if (grid && row.size == 1) Spacer(Modifier.weight(1f))
                         }
                     }
                 }
             }
         }
-    }
-
-    if (showCreateDialog) {
-        AlertDialog(
-            onDismissRequest = { showCreateDialog = false },
-            containerColor = SaltTheme.colors.subBackground,
-            shape = cardShape,
-            title = { Text("新建 Navidrome 歌单", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (writableSources.size > 1) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(writableSources) { (id, label) ->
-                                FilterPill(
-                                    label = label,
-                                    selected = selectedSourceId == id,
-                                    onClick = { selectedSourceId = id }
-                                )
-                            }
-                        }
-                    }
-                    ItemEdit(
-                        text = newName,
-                        onChange = { newName = it },
-                        hint = "输入歌单名称"
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        if (newName.isNotBlank() && selectedSourceId.isNotBlank()) {
-                            onCreatePlaylist(selectedSourceId, newName.trim())
-                            showCreateDialog = false
-                        }
-                    }
-                ) {
-                    Text("创建", color = SaltTheme.colors.highlight)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCreateDialog = false }) {
-                    Text("取消", color = SaltTheme.colors.subText)
-                }
-            }
-        )
     }
 }

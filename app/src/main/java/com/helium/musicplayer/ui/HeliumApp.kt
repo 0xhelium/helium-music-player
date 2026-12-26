@@ -81,6 +81,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.helium.musicplayer.core.model.ServerConfig
 import com.helium.musicplayer.core.model.Track
 import com.helium.musicplayer.ui.components.AddToPlaylistSheet
+import com.helium.musicplayer.ui.components.SaveList
+import com.helium.musicplayer.ui.components.SaveListDialog
+import com.helium.musicplayer.data.updated
 import com.helium.musicplayer.ui.components.AiPlaylistSheet
 import com.helium.musicplayer.ui.components.AudioSpecsDialog
 import com.helium.musicplayer.ui.components.MiniPlayerBar
@@ -177,7 +180,10 @@ fun HeliumApp(viewModel: HeliumViewModel) {
     var showAiPlaylistSheet by remember { mutableStateOf(false) }
     var showMonthlyReport by remember { mutableStateOf(false) }
     var specsDialogTrack by remember { mutableStateOf<Track?>(null) }
-    var playlistPickerTrack by remember { mutableStateOf<Track?>(null) }
+    val lists by viewModel.allLists.collectAsStateWithLifecycle()
+    val rows by viewModel.deviceRows.collectAsStateWithLifecycle()
+    var saveList by remember { mutableStateOf<SaveList?>(null) }
+    var picker by remember { mutableStateOf<List<Track>?>(null) }
 
     val audioPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         Manifest.permission.READ_MEDIA_AUDIO
@@ -241,6 +247,10 @@ fun HeliumApp(viewModel: HeliumViewModel) {
         }
     }
 
+    LaunchedEffect(isOfflineOrDisconnected) {
+        val route = subRouteStack.lastOrNull() as? SubRoute.PlaylistDetail
+        if (route != null) viewModel.openPlaylist(playlistDetail.playlist ?: route.playlist)
+    }
     LaunchedEffect(subRouteStack) {
         when (val top = subRouteStack.lastOrNull()) {
             SubRoute.Settings -> {
@@ -399,13 +409,13 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                         bucket = route.kind, tracks = songs,
                                         currentId = playbackState.currentTrack?.id, playing = playbackState.isPlaying,
                                         onBack = { popRoute() },
-                                        onSave = { viewModel.saveBucketAsPlaylist(route.kind.title, songs) },
+                                        onSave = { saveList = SaveList(route.kind.title, songs) },
                                         onPlay = { queue, index ->
                                             viewModel.recordRediscoveryPlayed(route.kind.key, route.kind.title, songs.size)
                                             viewModel.playTracks(queue, index)
                                         },
                                         onStar = viewModel::toggleStarred, onNext = viewModel::playNext,
-                                        onQueue = viewModel::addToQueue, onPlaylist = { playlistPickerTrack = it }
+                                        onQueue = viewModel::addToQueue, onPlaylist = { picker = listOf(it) }
                                     )
                                 }
                                 SubRoute.Search -> SearchScreen(
@@ -427,7 +437,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
                                     onPlayNext = { viewModel.playNext(it) },
                                     onAddToQueue = { viewModel.addToQueue(it) },
-                                    onAddToPlaylist = { playlistPickerTrack = it },
+                                    onAddToPlaylist = { picker = listOf(it) },
                                     onDownloadOffline = { viewModel.downloadTrack(it) },
                                     onDeleteOffline = { viewModel.deleteOfflineTrack(it) },
                                     onShowSpecs = { specsDialogTrack = it },
@@ -476,7 +486,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
                                     onPlayNext = { viewModel.playNext(it) },
                                     onAddToQueue = { viewModel.addToQueue(it) },
-                                    onAddToPlaylist = { playlistPickerTrack = it },
+                                    onAddToPlaylist = { picker = listOf(it) },
                                     onDownloadOffline = { viewModel.downloadTrack(it) },
                                     onDeleteOffline = { viewModel.deleteOfflineTrack(it) },
                                     onShowSpecs = { specsDialogTrack = it },
@@ -605,7 +615,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     },
                                     onPlayNext = { viewModel.playNext(it) },
                                     onAddToQueue = { viewModel.addToQueue(it) },
-                                    onAddToPlaylist = { playlistPickerTrack = it },
+                                    onAddToPlaylist = { picker = listOf(it) },
                                     onDownloadTrack = { viewModel.downloadTrack(it) },
                                     onDownloadAll = { tracks, label -> viewModel.downloadTracksBatch(tracks, label) },
                                     onDeleteOffline = { viewModel.deleteOfflineTrack(it) },
@@ -643,6 +653,16 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                 )
 
                                 is SubRoute.PlaylistDetail -> PlaylistDetailScreen(
+                                    pureOffline = preferences.offlineModeEnabled,
+                                    candidates = libraryState.tracks,
+                                    onExport = { uri, songs -> viewModel.transferLists(context.contentResolver, uri, false, songs) },
+                                    onCopy = { p, tracks -> saveList = SaveList(p.name + " 副本", tracks, copy = true) },
+                                    onAdd = { picker = listOf(it) },
+                                    onArrange = { p, tracks, cover -> viewModel.changeLocal(p) { row ->
+                                        row.copy(artwork = cover ?: row.artwork).updated(tracks)
+                                    } },
+                                    wifiOnly = preferences.offlineWifiOnly,
+                                    onWifi = viewModel::setOfflineWifiOnly,
                                     autoOffline = playlistDetail.playlist?.id in preferences.autoOfflinePlaylists,
                                     onAutoOffline = { playlistDetail.playlist?.let(viewModel::toggleAutoOffline) },
                                     state = playlistDetail,
@@ -772,9 +792,10 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                         onPlayNext = { viewModel.playNext(it) },
                                         onAddToQueue = { viewModel.addToQueue(it) },
                                         onPlayNextBatch = { viewModel.playNextBatch(it) },
+                                        onAddMany = { picker = it },
                                         onAddToQueueBatch = { viewModel.addTracksToQueueBatch(it) },
                                         onDownloadBatch = { tracks, label -> viewModel.downloadTracksBatch(tracks, label) },
-                                        onAddToPlaylist = { playlistPickerTrack = it },
+                                        onAddToPlaylist = { picker = listOf(it) },
                                         onDownloadOffline = { viewModel.downloadTrack(it) },
                                         onStartTrackMix = { viewModel.startMixFromTrack(it) },
                                         onStartArtistMix = { viewModel.startMixFromArtist(it) },
@@ -793,12 +814,22 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                             viewModel.openPlaylist(playlist)
                                             pushRoute(SubRoute.PlaylistDetail(playlist))
                                         },
-                                        onCreatePlaylist = { sourceId, name -> viewModel.createPlaylist(sourceId, name) },
+                                        onCreatePlaylist = { saveList = SaveList() },
                                         onAddServer = { pushRoute(SubRoute.ServerEditor(null)) }
                                     )
 
                                     MainTab.PLAYLISTS -> PlaylistsTabScreen(
-                                        playlists = libraryState.playlists,
+                                        playlists = lists,
+                                        pinned = rows.filter { it.pinned }.map { it.id }.toSet(),
+                                        pin = { p -> viewModel.changeLocal(p) { it.copy(pinned = !it.pinned) } },
+                                        swap = viewModel::swapLists,
+                                        onSaveRule = { rule -> appScope.launch {
+                                            val songs = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                                rule.select(libraryState.tracks, if (rule.needsHistory) viewModel.ruleHistory() else emptyList())
+                                            }
+                                            if (songs.isNotEmpty()) saveList = SaveList(rule.name, songs)
+                                            else android.widget.Toast.makeText(context, "没有匹配的歌曲", android.widget.Toast.LENGTH_SHORT).show()
+                                        } },
                                         writableSources = viewModel.getWritablePlaylistSources(),
                                         onTools = { pushRoute(SubRoute.Tools(false)) },
                                         onBackup = { pushRoute(SubRoute.Tools(true)) },
@@ -812,10 +843,10 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                             viewModel.openPlaylist(playlist)
                                             pushRoute(SubRoute.PlaylistDetail(playlist))
                                         },
-                                        onCreatePlaylist = { sourceId, name -> viewModel.createPlaylist(sourceId, name) },
+                                        onCreatePlaylist = { saveList = SaveList() },
                                         onPlayMix = { viewModel.playMix(it) },
                                         onOpenAiPlaylist = { showAiPlaylistSheet = true },
-                                        onRefresh = { viewModel.refreshLibrary(clearLocalCache = false) }
+                                        onRefresh = viewModel::refreshPlaylists
                                     )
                                 }
                             }
@@ -1033,7 +1064,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                     alpha = (fraction * 6).coerceIn(0f, 1f)
                 }) {
                 NowPlayingScreen(
-                    onAddToPlaylist = { playlistPickerTrack = it },
+                    onAddToPlaylist = { picker = listOf(it) },
                     onDownload = viewModel::downloadTrack,
                     openQueue = requestQueue,
                     onQueueOpened = { requestQueue = false },
@@ -1108,7 +1139,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                         viewModel.playbackController.insertTrackAt(idx, track, origin)
                     },
                     onClearUpcomingQueue = { viewModel.playbackController.clearUpcomingQueue() },
-                    onSaveQueueAsPlaylist = { tracks -> viewModel.saveQueueAsPlaylist(tracks) },
+                    onSaveQueueAsPlaylist = { tracks -> saveList = SaveList("播放队列", tracks) },
                     onClearQueue = {
                         viewModel.clearActiveMixState()
                         viewModel.playbackController.clearQueue()
@@ -1161,14 +1192,11 @@ fun HeliumApp(viewModel: HeliumViewModel) {
             )
         }
 
-        playlistPickerTrack?.let { track ->
-            AddToPlaylistSheet(
-                track = track,
-                playlists = libraryState.playlists,
-                onSelectPlaylist = { pl -> viewModel.addTrackToPlaylist(pl, track) },
-                onCreateAndAdd = { name -> viewModel.createPlaylist(track.sourceId, name, track) },
-                onDismiss = { playlistPickerTrack = null }
-            )
+        picker?.let { tracks ->
+            val writable = viewModel.getWritablePlaylistSources().map { it.first }
+            AddToPlaylistSheet(tracks, lists.filter { p -> p.sourceId in writable &&
+                (p.sourceId == "local" || tracks.all { it.sourceId == p.sourceId }) }, rows,
+                { viewModel.addToLists(it, tracks) }, { saveList = SaveList(songs = tracks) }, { picker = null })
         }
 
         if (showAiPlaylistSheet) {
@@ -1185,10 +1213,16 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                 onRefine = { instruction -> viewModel.refineAiPlaylist(instruction) },
                 onRemovePick = { trackId -> viewModel.removeAiPlaylistPick(trackId) },
                 onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
-                onSaveToServer = { sourceId, title ->
-                    viewModel.saveAiPlaylistToServer(sourceId = sourceId, customName = title)
+                onSaveToServer = { _, title ->
+                    aiPlaylistState.playlist?.let { saveList = SaveList(title, it.picks.map { pick -> pick.track }, ai = true) }
                 }
             )
+        }
+
+        saveList?.let { request ->
+            SaveListDialog(request, viewModel.getWritablePlaylistSources(), preferences.selectedSourceFilter, { saveList = null }) { id, title ->
+                viewModel.createPlaylist(id, title, request.songs, request.ai)
+            }
         }
 
         if (showMonthlyReport) {

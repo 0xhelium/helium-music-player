@@ -236,6 +236,7 @@ data class Artist(
     val coverArtKey: String? = null
 )
 
+@Serializable
 data class Playlist(
     val id: String,
     val sourceId: String,
