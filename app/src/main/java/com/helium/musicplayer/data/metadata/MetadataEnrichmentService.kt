@@ -12,7 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -41,6 +41,7 @@ private data class ItunesTrackDto(
     val artistName: String? = null,
     val collectionName: String? = null,
     val artworkUrl100: String? = null,
+    val trackTimeMillis: Long? = null,
     val artworkUrl60: String? = null
 )
 
@@ -173,10 +174,11 @@ class MetadataEnrichmentService(
     private val deezerBaseUrl: String = "https://api.deezer.com",
     private val zhWikiBaseUrl: String = "https://zh.wikipedia.org",
     private val enWikiBaseUrl: String = "https://en.wikipedia.org",
-    private val lastFmBaseUrl: String = "https://ws.audioscrobbler.com"
+    private val lastFmBaseUrl: String = "https://ws.audioscrobbler.com",
+    private val appContext: android.content.Context? = null
 ) {
     companion object {
-        private const val USER_AGENT = "HeliumMusicPlayer/1.2 (https://github.com/0xhelium/helium-music-player)"
+        private const val USER_AGENT = "HeliumMusicPlayer/1.3 (https://github.com/0xhelium/helium-music-player)"
         const val MANUAL_SOURCE_NAME = "手动替换"
 
         /**
@@ -220,6 +222,9 @@ class MetadataEnrichmentService(
         return runCatching { cacheDao?.getTrackMetadata(trackId) }.getOrNull()
     }
 
+    suspend fun resetCover(id: String) =
+        saveTrackEnrichment(trackId = id, updateCover = true, sourceName = "恢复曲库原图")
+
     suspend fun saveManualCover(trackId: String, coverUrl: String, sourceName: String = "手动替换") =
         withContext(Dispatchers.IO) {
             saveTrackEnrichment(
@@ -245,6 +250,58 @@ class MetadataEnrichmentService(
         )
     }
 
+    private fun regionTerm(country: String, term: String): String {
+        if (appContext == null || country !in listOf("cn","tw","hk") || term.none { it.code in 0x3400..0x9fff }) return term
+        return ChineseDisplay.table(appContext, if (country == "cn") 1 else 2).convert(term)
+    }
+
+    private fun regions(prefs: AppPreferences) = prefs.visuals.regions.split(",")
+        .filter { it in listOf("cn","tw","hk","jp","us") }.distinct()
+
+    private fun normalized(value: String): String {
+        val clean = value.lowercase().filter { it.isLetterOrDigit() }
+        return if (appContext != null && clean.any { it.code in 0x3400..0x9fff })
+            ChineseDisplay.table(appContext, 1).convert(clean) else clean
+    }
+
+    private fun score(title: String, artist: String, album: String, duration: Long, item: ItunesTrackDto): Int =
+        matchScore(normalized(title), normalized(artist), normalized(album), duration,
+            normalized(item.trackName.orEmpty()), normalized(item.artistName.orEmpty()),
+            normalized(item.collectionName.orEmpty()), item.trackTimeMillis ?: 0L)
+
+    private fun objects(url: String, key: String): List<JsonObject> = runCatching {
+        val raw = executeGet(url) ?: return emptyList()
+        json.parseToJsonElement(raw).jsonObject[key]?.jsonArray.orEmpty().map { it.jsonObject }
+    }.getOrDefault(emptyList())
+
+    private fun JsonObject.field(key: String) = (get(key) as? JsonPrimitive)?.contentOrNull.orEmpty()
+    private fun extraCovers(title: String, artist: String, prefs: AppPreferences): List<CoverCandidate> = buildList {
+        val v = prefs.visuals
+        val term = URLEncoder.encode("$artist $title", "UTF-8")
+        if (v.coverTemplate.startsWith("https://")) {
+            val url = v.coverTemplate.replace("{title}", URLEncoder.encode(title,"UTF-8"))
+                .replace("{artist}", URLEncoder.encode(artist,"UTF-8"))
+            objects(url, "results").take(12).forEach {
+                add(CoverCandidate(it.field("url"), it.field("title").ifBlank { title }, it.field("artist"), "自定义"))
+            }
+        }
+        if (v.deezerCover) objects("$deezerBaseUrl/search?q=$term&limit=10", "data").forEach {
+            val album = it["album"] as? JsonObject ?: return@forEach
+            val author = (it["artist"] as? JsonObject)?.field("name").orEmpty()
+            add(CoverCandidate(album.field("cover_xl").ifBlank { album.field("cover_big") },
+                it.field("title"), author + " · " + album.field("title"), "Deezer"))
+        }
+        val key = v.audioDbKey.trim()
+        if (key.matches(Regex("[a-zA-Z0-9]+")) && artist.isNotBlank()) {
+            val url = "https://www.theaudiodb.com/api/v1/json/$key/searchalbum.php?s=" + URLEncoder.encode(artist, "UTF-8")
+            objects(url,"album").sortedByDescending { normalized(it.field("strAlbum")) == normalized(title) }
+                .take(16).forEach { add(CoverCandidate(it.field("strAlbumThumb"), it.field("strAlbum"), artist, "TheAudioDB")) }
+        }
+    }.filter { it.url.startsWith("https://") }
+
+    private fun lyricSources(prefs: AppPreferences) = (listOf(prefs.customLyricsApiUrl) +
+        prefs.visuals.extraLyrics.split(';')).map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(5)
+
     suspend fun searchCoverCandidates(
         queryTitle: String,
         queryArtist: String,
@@ -261,9 +318,9 @@ class MetadataEnrichmentService(
 
         // 1. iTunes Search (returns rich multiple high-res 600x600 candidates)
         if (prefs.enrichUseItunes) {
-            for (country in listOf("cn", "us")) {
+            for (country in regions(prefs)) {
                 val url = "$itunesBaseUrl/search".toHttpUrlOrNull()?.newBuilder()
-                    ?.addQueryParameter("term", term)
+                    ?.addQueryParameter("term", regionTerm(country, term))
                     ?.addQueryParameter("entity", "song")
                     ?.addQueryParameter("limit", "10")
                     ?.addQueryParameter("country", country)
@@ -285,12 +342,12 @@ class MetadataEnrichmentService(
                         )
                     }
                 }
-                if (results.size >= 8) break
+
             }
         }
 
         // 2. MusicBrainz + Cover Art Archive
-        if (prefs.enrichUseMusicBrainz && results.size < 12) {
+        if (prefs.enrichUseMusicBrainz) {
             val fakeTrack = Track(
                 id = "search",
                 sourceId = "search",
@@ -341,7 +398,11 @@ class MetadataEnrichmentService(
             }
         }
 
-        results.take(15)
+        val all = (results + extraCovers(queryTitle, queryArtist, prefs)).distinctBy { it.url.substringBefore("?") }
+        all.sortedByDescending { candidate ->
+            (if (normalized(queryTitle) == normalized(candidate.title)) 35 else 0) +
+                (if (normalized(candidate.subtitle).contains(normalized(queryArtist))) 30 else 0)
+        }
     }
 
     suspend fun searchLyricsCandidates(
@@ -357,7 +418,7 @@ class MetadataEnrichmentService(
         if (cleanTitle.isEmpty()) return@withContext emptyList()
 
         // 1. Custom lyrics API if configured
-        if (prefs.customLyricsApiUrl.isNotBlank()) {
+        for ((index, template) in lyricSources(prefs).withIndex()) {
             val fakeTrack = Track(
                 id = "search",
                 sourceId = "search",
@@ -370,14 +431,14 @@ class MetadataEnrichmentService(
                 durationMs = 0L,
                 streamUrl = ""
             )
-            fetchCustomLyrics(fakeTrack, prefs.customLyricsApiUrl)?.let { (lrc, plain) ->
+            fetchCustomLyrics(fakeTrack, template)?.let { (lrc, plain) ->
                 results += LyricsCandidate(
-                    id = "custom_0",
+                    id = "custom_$index",
                     title = cleanTitle,
                     artist = cleanArtist.ifBlank { "未知艺术家" },
                     syncedLyrics = lrc,
                     plainLyrics = plain,
-                    sourceName = "自定义接口"
+                    sourceName = "自定义接口 ${index+1}"
                 )
             }
         }
@@ -429,8 +490,8 @@ class MetadataEnrichmentService(
         }
 
         // 1. Optional custom lyrics API URL (supports {title}, {artist}, {album})
-        if (prefs.customLyricsApiUrl.isNotBlank()) {
-            fetchCustomLyrics(track, prefs.customLyricsApiUrl)?.let { (lrc, plain) ->
+        for ((index, template) in lyricSources(prefs).withIndex()) {
+            fetchCustomLyrics(track, template)?.let { (lrc, plain) ->
                 val parsed = parseLyricsPair(lrc, plain)
                 if (parsed != null && !parsed.isEmpty) {
                     saveTrackEnrichment(
@@ -438,7 +499,7 @@ class MetadataEnrichmentService(
                         lyricsLrc = lrc?.takeIf { it.isNotBlank() },
                         lyricsPlain = plain?.takeIf { it.isNotBlank() },
                         updateLyrics = true,
-                        sourceName = "自定义接口"
+                        sourceName = "自定义接口 ${index+1}", onlyMissing = !forceRefresh
                     )
                     return@withContext parsed
                 }
@@ -454,7 +515,7 @@ class MetadataEnrichmentService(
                         trackId = track.id,
                         lyricsLrc = lrc?.takeIf { it.isNotBlank() },
                         lyricsPlain = plain?.takeIf { it.isNotBlank() },
-                        updateLyrics = true,
+                        updateLyrics = true, onlyMissing = !forceRefresh,
                         sourceName = "LRCLIB"
                     )
                     return@withContext parsed
@@ -479,8 +540,8 @@ class MetadataEnrichmentService(
 
         // 1. iTunes Search API (fast, reliable, high-res 600x600 artwork)
         if (prefs.enrichUseItunes) {
-            fetchCoverFromItunes(track)?.let { url ->
-                saveTrackEnrichment(trackId = track.id, coverUrl = url, updateCover = true, sourceName = "iTunes")
+            fetchCoverFromItunes(track, prefs)?.let { url ->
+                saveTrackEnrichment(trackId = track.id, coverUrl = url, updateCover = true, onlyMissing = !forceRefresh, sourceName = "iTunes")
                 return@withContext url
             }
         }
@@ -488,7 +549,7 @@ class MetadataEnrichmentService(
         // 2. MusicBrainz + Cover Art Archive
         if (prefs.enrichUseMusicBrainz) {
             fetchCoverFromMusicBrainz(track)?.let { url ->
-                saveTrackEnrichment(trackId = track.id, coverUrl = url, updateCover = true, sourceName = "CoverArtArchive")
+                saveTrackEnrichment(trackId = track.id, coverUrl = url, updateCover = true, onlyMissing = !forceRefresh, sourceName = "CoverArtArchive")
                 return@withContext url
             }
         }
@@ -496,7 +557,7 @@ class MetadataEnrichmentService(
         // 3. Optional Last.fm track/album artwork
         if (prefs.lastFmApiKey.isNotBlank()) {
             fetchCoverFromLastFm(track, prefs.lastFmApiKey)?.let { url ->
-                saveTrackEnrichment(trackId = track.id, coverUrl = url, updateCover = true, sourceName = "Last.fm")
+                saveTrackEnrichment(trackId = track.id, coverUrl = url, updateCover = true, onlyMissing = !forceRefresh, sourceName = "Last.fm")
                 return@withContext url
             }
         }
@@ -707,6 +768,17 @@ class MetadataEnrichmentService(
             }
         }
 
+        val key = prefs.visuals.audioDbKey.trim()
+        if (key.matches(Regex("[a-zA-Z0-9]+"))) {
+            val url = "https://www.theaudiodb.com/api/v1/json/$key/search.php?s=" + URLEncoder.encode(clean, "UTF-8")
+            for (a in objects(url, "artists")) {
+                for (k in listOf("strArtistThumb","strArtistFanart","strArtistFanart2","strArtistFanart3")) {
+                    val image = a.field(k)
+                    if (image.startsWith("https://") && seen.add(image)) results.add(CoverCandidate(
+                        image, a.field("strArtist"), if (k.endsWith("Thumb")) "头像" else "写真", "TheAudioDB"))
+                }
+            }
+        }
         // 3. iTunes artist album artworks as high-res fallback options
         if (prefs.enrichUseItunes) {
             val url = "$itunesBaseUrl/search".toHttpUrlOrNull()?.newBuilder()
@@ -752,11 +824,14 @@ class MetadataEnrichmentService(
         lyricsPlain: String? = null,
         updateCover: Boolean = false,
         updateLyrics: Boolean = false,
+        onlyMissing: Boolean = false,
         sourceName: String
     ) {
         trackWriteMutex.lock()
         try {
             val latest = runCatching { cacheDao?.getTrackMetadata(trackId) }.getOrNull()
+            if (onlyMissing && ((updateCover && !latest?.coverUrl.isNullOrBlank()) ||
+                (updateLyrics && cachedLyricsOf(latest) != null))) return
             val merged = TrackMetadataEnrichmentEntity(
                 trackId = trackId,
                 coverUrl = if (updateCover) coverUrl else latest?.coverUrl,
@@ -847,6 +922,9 @@ class MetadataEnrichmentService(
             ?: return null
         val targetSec = track.durationMs / 1000.0
         val best = list
+            .filter { item -> normalized(item.trackName.orEmpty()) == normalized(track.title) &&
+                (cleanArtist.isBlank() || normalized(item.artistName.orEmpty()) == normalized(cleanArtist)) &&
+                (targetSec <= 0 || item.duration == null || abs(item.duration - targetSec) < 6) }
             .filter { !it.syncedLyrics.isNullOrBlank() || !it.plainLyrics.isNullOrBlank() }
             .sortedWith(
                 compareByDescending<LrcLibItemDto> { !it.syncedLyrics.isNullOrBlank() }
@@ -859,16 +937,16 @@ class MetadataEnrichmentService(
         return best.syncedLyrics?.takeIf { it.isNotBlank() } to best.plainLyrics?.takeIf { it.isNotBlank() }
     }
 
-    private fun fetchCoverFromItunes(track: Track): String? {
+    private fun fetchCoverFromItunes(track: Track, prefs: AppPreferences): String? {
         val term = listOf(track.title, track.artist)
             .map { it.trim() }
             .filter { it.isNotEmpty() && it != "未知艺术家" && it != "未知曲目" }
             .joinToString(" ")
         if (term.isBlank()) return null
 
-        for (country in listOf("cn", "us")) {
+        for (country in regions(prefs)) {
             val url = "$itunesBaseUrl/search".toHttpUrlOrNull()?.newBuilder()
-                ?.addQueryParameter("term", term)
+                ?.addQueryParameter("term", regionTerm(country, term))
                 ?.addQueryParameter("entity", "song")
                 ?.addQueryParameter("limit", "5")
                 ?.addQueryParameter("country", country)
@@ -876,7 +954,9 @@ class MetadataEnrichmentService(
             val body = executeGet(url) ?: continue
             val resp = runCatching { json.decodeFromString(ItunesSearchRespDto.serializer(), body) }.getOrNull()
                 ?: continue
-            val best = resp.results.firstOrNull { !it.artworkUrl100.isNullOrBlank() } ?: continue
+            val best = resp.results.filter { !it.artworkUrl100.isNullOrBlank() }
+                .map { it to score(track.title, track.artist, track.album, track.durationMs, it) }
+                .maxByOrNull { it.second }?.takeIf { it.second >= 90 }?.first ?: continue
             val rawArt = best.artworkUrl100 ?: continue
             return rawArt
                 .replace("100x100bb", "600x600bb")
@@ -994,12 +1074,12 @@ class MetadataEnrichmentService(
 
     private fun executeGet(url: String): String? {
         val req = Request.Builder()
-            .url(url)
+            .url(url.toHttpUrlOrNull() ?: return null)
             .header("User-Agent", USER_AGENT)
             .header("Accept", "application/json, text/plain, */*")
             .build()
         return runCatching {
-            httpClient.newCall(req).execute().use { resp ->
+            httpClient.newCall(req).apply { timeout().timeout(6, java.util.concurrent.TimeUnit.SECONDS) }.execute().use { resp ->
                 if (resp.isSuccessful) resp.body?.string() else null
             }
         }.getOrNull()

@@ -56,6 +56,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -87,6 +95,8 @@ fun AlbumDetailScreen(
     listened: Set<String>,
     onArtist: (Track) -> Unit,
     state: AlbumDetailUiState,
+    otherAlbums: List<Album> = emptyList(),
+    onAlbum: (Album) -> Unit = {},
     currentTrackId: String?,
     isPlaying: Boolean = false,
     activeDownloads: Map<String, Float>,
@@ -144,23 +154,19 @@ fun AlbumDetailScreen(
         ) {
             if (album != null) {
                 item {
-                    RoundedColumn {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(albumTint.copy(alpha = 0.09f)).padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                    Column(Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Brush.verticalGradient(
+                        listOf(albumTint.copy(alpha = .19f), Color.Transparent)))) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             CoverArt(
                                 url = album.coverArtUrl,
                                 cacheKey = album.coverArtKey?.let { "cover:${album.sourceId}:$it" },
                                 contentDescription = album.title,
                                 cornerRadius = LocalHeliumCorners.current.medium,
                                 isAlbumPlaceholder = true,
-                                modifier = Modifier.size(106.dp).sharedArtwork("album:${album.id}").clickable { zoom = true }
+                                modifier = Modifier.fillMaxWidth(.51f).aspectRatio(1f).sharedArtwork("album:${album.id}").clickable { zoom = true }
                             )
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Column(modifier = Modifier.weight(1f)) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
                                     text = album.title,
                                     fontSize = 18.sp,
@@ -291,6 +297,26 @@ fun AlbumDetailScreen(
                     }
                 }
             }
+            if (album != null && album.artist.isNotBlank()) item {
+                val related = remember(album,otherAlbums) {
+                    otherAlbums.filter { it.id != album.id && it.artist.equals(album.artist,true) }.take(6)
+                }
+                if (related.isNotEmpty()) Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    Text("更多专辑", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    related.chunked(3).forEach { group ->
+                        Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            group.forEach { other ->
+                                Column(Modifier.weight(1f).clickable { onAlbum(other) }) {
+                                    CoverArt(other.coverArtUrl, other.title, Modifier.fillMaxWidth().aspectRatio(1f),
+                                        cornerRadius = LocalHeliumCorners.current.medium)
+                                    Text(other.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
+                                }
+                            }
+                            repeat(3-group.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -300,6 +326,8 @@ fun AlbumDetailScreen(
 fun ArtistDetailScreen(
     state: ArtistDetailUiState,
     libraryTracks: List<Track>,
+    historyCounts: Map<String, Int> = emptyMap(),
+    onMix: (String) -> Unit = {},
     currentId: String?,
     isPlaying: Boolean,
     onSelectAlbum: (Album?) -> Unit,
@@ -315,41 +343,52 @@ fun ArtistDetailScreen(
     onResetAvatar: (artistName: String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember { context.getSharedPreferences("artist_portraits", 0) }
+    val photoKey = state.artist?.id.orEmpty()
+    var portrait by remember(photoKey) { mutableStateOf(prefs.getString(photoKey, null)) }
+    var focus by remember(photoKey) { androidx.compose.runtime.mutableIntStateOf(prefs.getInt("focus:$photoKey", 1)) }
+    var pickingPhoto by remember { mutableStateOf(false) }
+    var photoPreview by remember { mutableStateOf(false) }
+    val defaultScript = if (com.helium.musicplayer.ui.theme.LocalVisuals.current.bioSimplified) 1 else 0
     var showAvatarPicker by remember { mutableStateOf(false) }
     var showBio by remember { mutableStateOf(false) }
-    var script by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
+    var script by androidx.compose.runtime.saveable.rememberSaveable(defaultScript) { androidx.compose.runtime.mutableIntStateOf(defaultScript) }
     val rawBio = state.enrichment?.bio.orEmpty()
     val bio by androidx.compose.runtime.produceState(rawBio, rawBio, script) {
-        value = rawBio
-        if (android.os.Build.VERSION.SDK_INT >= 29 && script != 0 && rawBio.isNotBlank()) {
-            val conversion = if (script == 1) "Traditional-Simplified" else "Simplified-Traditional"
-            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                runCatching { android.icu.text.Transliterator.getInstance(conversion).transliterate(rawBio) }.getOrDefault(rawBio)
-            }
+        value = if (script == 0 || rawBio.isBlank()) rawBio else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            com.helium.musicplayer.data.metadata.ChineseDisplay.table(context, script).convert(rawBio)
         }
     }
     var menu by remember { mutableStateOf(false) }
     val songList = androidx.compose.runtime.key(state.artist?.id, state.selectedAlbum?.id) { rememberLazyListState() }
-    var collapsed by remember(songList) { mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(songList) {
-        androidx.compose.runtime.snapshotFlow {
-            (if (songList.canScrollBackward) songList.firstVisibleItemIndex else -1) to songList.isScrollInProgress
-        }.collect { (first, scrolling) ->
-            if (scrolling && first > 1) collapsed = true
-            if (first < 0) collapsed = false
+    var offset by remember(photoKey) { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    var extent by remember(photoKey) { androidx.compose.runtime.mutableFloatStateOf(1f) }
+    val collapsed by remember(photoKey) { derivedStateOf { offset >= extent - .5f } }
+    val scroll = remember(photoKey) {
+        object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+            fun shift(dy: Float): androidx.compose.ui.geometry.Offset {
+                val before = offset
+                offset = (before - dy).coerceIn(0f, extent)
+                return androidx.compose.ui.geometry.Offset(0f, before - offset)
+            }
+            override fun onPreScroll(available: androidx.compose.ui.geometry.Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource) =
+                shift(available.y.coerceAtMost(0f))
+            override fun onPostScroll(consumed: androidx.compose.ui.geometry.Offset, available: androidx.compose.ui.geometry.Offset,
+                source: androidx.compose.ui.input.nestedscroll.NestedScrollSource) = shift(available.y.coerceAtLeast(0f))
         }
     }
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .musicSurface()
-    ) {
-        TitleBar(
-            onBack = onBack,
-            text = if (collapsed) state.artist?.name.orEmpty() else "歌手"
-        )
-
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val headerMin = WindowInsets.statusBars.getTop(density) + with(density) { 48.dp.roundToPx() }
+    Box(modifier.fillMaxSize().musicSurface()) {
+        Row(Modifier.fillMaxWidth().zIndex(1f).then(if (collapsed || state.isLoading) Modifier.background(Color(0xff24262c))
+            else Modifier.background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Black.copy(alpha=.55f),Color.Transparent))))
+            .statusBarsPadding(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack,"返回",tint=Color.White) }
+            if (collapsed) Text(state.artist?.name.orEmpty(),Modifier.weight(1f),color=Color.White,
+                fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
+        }
+        Column(Modifier.fillMaxSize().nestedScroll(scroll)) {
         if (state.isLoading) {
             com.helium.musicplayer.ui.components.TrackListSkeleton(count = 8)
             return
@@ -378,7 +417,12 @@ fun ArtistDetailScreen(
             },
             confirmButton = { TextButton({ showBio = false }) { Text("关闭") } }
         )
-        androidx.compose.animation.AnimatedVisibility(!collapsed) {
+        Box(Modifier.fillMaxWidth().clipToBounds().layout { measurable, constraints ->
+            val p = measurable.measure(constraints.copy(minHeight = 0))
+            extent = (p.height - headerMin).coerceAtLeast(0).toFloat()
+            val top = offset.toInt().coerceIn(0, extent.toInt())
+            layout(p.width, p.height - top) { p.placeRelative(0, -top) }
+        }) {
                 val enrichment = state.enrichment
                 val isManualOverride = enrichment?.sourceName == com.helium.musicplayer.data.metadata.MetadataEnrichmentService.MANUAL_SOURCE_NAME
                 // Priority: 1) Manual override -> 2) Artist's own server cover -> 3) Auto-enriched -> 4) Album cover
@@ -386,63 +430,57 @@ fun ArtistDetailScreen(
                     ?: artist.coverArtUrl?.takeIf { it.isNotBlank() }
                     ?: enrichment?.avatarUrl?.takeIf { it.isNotBlank() }
                     ?: state.albums.firstOrNull { !it.coverArtUrl.isNullOrBlank() }?.coverArtUrl
-                val corners = com.helium.musicplayer.ui.theme.LocalHeliumCorners.current
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                        .clip(corners.cardShape)
-                        .background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(
-                            com.helium.musicplayer.ui.theme.LocalTint.current.copy(alpha=.17f), SaltTheme.colors.subBackground)))
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(72.dp).sharedArtwork("artist:${artist.id}")
-                                .clip(androidx.compose.foundation.shape.CircleShape)
-                                .clickable { showAvatarPicker = true }
-                        ) {
-                            CoverArt(
-                                url = avatarUrl,
-                                cacheKey = avatarUrl?.let { "artist_detail:${artist.name.trim().lowercase()}:$it" },
-                                contentDescription = artist.name,
-                                cornerRadius = corners.medium,
-                                modifier = Modifier.fillMaxSize().clip(androidx.compose.foundation.shape.CircleShape)
-                            )
+                val picture = portrait ?: avatarUrl
+                val screenHeight = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
+                val top = remember(allSongs, historyCounts) {
+                    allSongs.map { it to maxOf(it.playCount, historyCounts[it.id] ?: 0) }
+                        .filter { it.second > 0 }.sortedByDescending { it.second }.take(3)
+                }
+                if (photoPreview) androidx.compose.ui.window.Dialog({ photoPreview = false }) {
+                    CoverArt(picture, artist.name, Modifier.fillMaxWidth().aspectRatio(1f).clickable { photoPreview = false }, cornerRadius = 0.dp, scale = androidx.compose.ui.layout.ContentScale.Fit)
+                }
+                Column {
+                    Box(Modifier.fillMaxWidth().height((screenHeight * .29f).coerceIn(100f,310f).dp)) {
+                        CoverArt(picture,artist.name,Modifier.fillMaxSize().sharedArtwork("artist:${artist.id}")
+                            .clickable { photoPreview = true },cornerRadius = 0.dp,
+                            imageAlignment = listOf(Alignment.TopCenter,Alignment.Center,Alignment.BottomCenter)[focus])
+                        Box(Modifier.matchParentSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(
+                            listOf(Color.Black.copy(alpha=.22f), Color.Transparent, Color.Black.copy(alpha=.82f)))))
+                        Column(Modifier.align(Alignment.BottomStart).padding(16.dp)) {
+                            Text(artist.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 25.sp, maxLines = 1)
+                            Text("${state.albums.size} 张专辑 · ${allSongs.size} 首",color = Color.White, fontSize = 13.sp)
                         }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = artist.name,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${state.albums.size} 张专辑 · ${allSongs.size} 首",
-                                color = SaltTheme.colors.subText, fontSize = 12.sp
-                            )
-                        }
-                        Box {
-                            IconButton({ menu = true }) { Icon(Icons.Rounded.MoreVert, "歌手选项", tint = SaltTheme.colors.text) }
+                        Box(Modifier.align(Alignment.TopEnd).statusBarsPadding()) {
+                            IconButton({ menu = true }) { Icon(Icons.Rounded.MoreVert, "歌手选项", tint = Color.White) }
                             androidx.compose.material3.DropdownMenu(menu, { menu = false }, containerColor = SaltTheme.colors.subBackground) {
-                                androidx.compose.material3.DropdownMenuItem({ Text("更换头像") }, { menu = false; showAvatarPicker = true })
+                                androidx.compose.material3.DropdownMenuItem({ Text("更换头像") }, { menu = false; pickingPhoto = false; showAvatarPicker = true })
+                                androidx.compose.material3.DropdownMenuItem({ Text("更换写真") }, { menu = false; pickingPhoto = true; showAvatarPicker = true })
+                                androidx.compose.material3.DropdownMenuItem({ Text("写真位置 · " + listOf("靠上","居中","靠下")[focus]) }, {
+                                    focus = (focus+1)%3
+                                    prefs.edit().putInt("focus:$photoKey",focus).apply()
+                                })
+                                if (portrait != null) androidx.compose.material3.DropdownMenuItem({ Text("恢复默认写真") }, {
+                                    menu = false; portrait = null; prefs.edit().remove(photoKey).apply()
+                                })
                                 androidx.compose.material3.DropdownMenuItem({ Text(if (state.isLoadingEnrichment) "匹配中…" else "补全简介") },
                                     { menu = false; onRefreshArtistInfo() }, enabled = !state.isLoadingEnrichment)
                             }
                         }
                     }
-                    if (bio.isNotBlank()) {
-                        Row(Modifier.fillMaxWidth().clickable { showBio = true }, verticalAlignment = Alignment.CenterVertically) {
-                            Text(bio, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                color = SaltTheme.colors.text.copy(alpha = 0.72f), fontSize = 12.sp)
-                            Text("  展开", color = SaltTheme.colors.highlight, fontSize = 13.sp)
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),verticalAlignment = Alignment.CenterVertically) {
+                        if (bio.isNotBlank()) Text(bio, Modifier.weight(1f).clickable { showBio = true },
+                            maxLines = 1,overflow = TextOverflow.Ellipsis, color = SaltTheme.colors.subText,fontSize = 13.sp)
+                        TextButton({ onMix(artist.name) }) { Text("歌手混音",color=SaltTheme.colors.highlight) }
+                    }
+                    if (screenHeight >= 680 && top.isNotEmpty()) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("最常听",fontWeight=FontWeight.Bold,fontSize=13.sp)
+                            top.forEachIndexed { i, (song, plays) ->
+                                Column(Modifier.weight(1f).clickable { onPlay(top.map { it.first },i) }.padding(6.dp)) {
+                                    Text(song.displayTitle,maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=13.sp)
+                                    Text("$plays 次",color=SaltTheme.colors.subText,fontSize=11.sp)
+                                }
+                            }
                         }
                     }
                 }
@@ -450,15 +488,15 @@ fun ArtistDetailScreen(
 
         Row(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Column(Modifier.weight(0.30f)) {
+            Column(Modifier.weight(0.32f)) {
                 var newest by remember(artist.id) { mutableStateOf<Boolean?>(null) }
                 val albums = remember(state.albums, newest) { when(newest) {
                     true -> state.albums.sortedByDescending { it.year }
                     false -> state.albums.sortedBy { it.year ?: Int.MAX_VALUE }
-                    null -> state.albums
+                    null -> state.albums.sortedBy { it.title.lowercase() }
                 } }
                 Text("专辑 ${albums.size} " + when(newest) { null -> "⇅"; true -> "↓"; false -> "↑" }, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clickable { newest = newest != true }.padding(vertical = 12.dp))
+                    modifier = Modifier.clickable { newest = when (newest) { null -> true; true -> false; false -> null } }.padding(vertical = 12.dp))
                 LazyColumn(contentPadding = PaddingValues(bottom = com.helium.musicplayer.ui.LocalPlayerInset.current),
                     verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     item {
@@ -483,7 +521,7 @@ fun ArtistDetailScreen(
                     }
                 }
             }
-            Column(Modifier.weight(0.70f)) {
+            Column(Modifier.weight(0.68f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("歌曲 · ${songs.size}", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     IconButton({ onPlay(songs.shuffled(), 0) }, enabled = songs.isNotEmpty()) {
@@ -520,21 +558,23 @@ fun ArtistDetailScreen(
                 }
             }
         }
+        }
     }
-
     val artistForSheet = state.artist
     if (showAvatarPicker && artistForSheet != null) {
         ArtistAvatarPickerSheet(
-            artist = artistForSheet,
+            artist = artistForSheet, photo = pickingPhoto,
             albums = state.albums,
-            hasCustomOrNetworkAvatar = !state.enrichment?.avatarUrl.isNullOrBlank(),
+            hasCustomOrNetworkAvatar = if (pickingPhoto) portrait != null else !state.enrichment?.avatarUrl.isNullOrBlank(),
             onSearchCandidates = onSearchAvatarCandidates,
             onSelectAvatar = { url, label ->
-                onApplyManualAvatar(artistForSheet.name, url, label)
+                if (pickingPhoto) { portrait = url; prefs.edit().putString(photoKey,url).apply() }
+                else onApplyManualAvatar(artistForSheet.name, url, label)
                 showAvatarPicker = false
             },
             onResetToDefault = {
-                onResetAvatar(artistForSheet.name)
+                if (pickingPhoto) { portrait = null; prefs.edit().remove(photoKey).apply() }
+                else onResetAvatar(artistForSheet.name)
                 showAvatarPicker = false
             },
             onDismiss = { showAvatarPicker = false }
@@ -545,6 +585,7 @@ fun ArtistDetailScreen(
 @OptIn(ExperimentalMaterial3Api::class, UnstableSaltUiApi::class)
 @Composable
 private fun ArtistAvatarPickerSheet(
+    photo: Boolean,
     artist: Artist,
     albums: List<Album>,
     hasCustomOrNetworkAvatar: Boolean,
@@ -604,7 +645,7 @@ private fun ArtistAvatarPickerSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "更换「${artist.name}」头像",
+                    text = "更换「${artist.name}」" + if (photo) "写真" else "头像",
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -864,7 +905,11 @@ fun PlaylistDetailScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                CoverArt(playlist.coverArtUrl ?: state.tracks.firstOrNull()?.coverArtUrl, playlist.name,
+                                    Modifier.size(82.dp), cornerRadius = LocalHeliumCorners.current.medium)
+                                Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
+                                    Text(playlist.name,maxLines=1,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Bold,fontSize=18.sp)
                                     Text(playlist.sourceName + " · 共 ${state.tracks.size} 首", fontWeight = FontWeight.Bold)
                                     Text(when {
                                         state.error != null -> state.error

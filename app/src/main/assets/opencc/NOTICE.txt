@@ -1,0 +1,1 @@
+OpenCC dictionaries v1.1.9, Copyright BYVoid and OpenCC contributors. https://github.com/BYVoid/OpenCC/tree/ver.1.1.9/data/dictionary. Original UTF-8 dictionaries compressed with gzip. Apache License 2.0.

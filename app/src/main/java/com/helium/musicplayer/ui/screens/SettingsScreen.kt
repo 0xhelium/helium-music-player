@@ -216,6 +216,9 @@ fun SettingsScreen(
         customLyricsApiUrl: String?,
         lastFmApiKey: String?
     ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _ -> },
+    maintenance: String = "",
+    onCheckMetadata: (Boolean) -> Unit = {},
+    onStopMaintenance: () -> Unit = {},
     onClearMetadataEnrichCache: () -> Unit = {},
     onSelectCacheLimitMb: (Int) -> Unit,
     onClearStreamCache: () -> Unit,
@@ -307,9 +310,9 @@ fun SettingsScreen(
             SettingsSearchEntry("界面圆角风格", "微圆角、标准圆角、柔和胶囊", "外观 圆角 胶囊 风格 yuanjiao yj", SettingsSubPage.APPEARANCE),
             SettingsSearchEntry("悬浮播放条样式与实时歌词", "毛玻璃、半透明、封面流光、经典实体", "外观 悬浮 播放条 迷你播放器 歌词 bar", SettingsSubPage.APPEARANCE),
             SettingsSearchEntry("播放页封面样式与流光背景", "经典方封、黑胶唱片、沉浸全屏、CD 盒、歌词优先", "播放页 封面 黑胶 唱片 流光 歌词对齐 bfy hj", SettingsSubPage.NOW_PLAYING),
-            SettingsSearchEntry("首页板块顺序与显隐", "自定义问候、混音、拾遗、最近播放、统计", "首页 底栏 排序 隐藏 布局 问候 混音 拾遗 sy", SettingsSubPage.HOME_LAYOUT),
+            SettingsSearchEntry("首页板块顺序与显隐", "自定义推荐、混音、拾遗、最近播放、统计", "首页 底栏 排序 隐藏 布局 推荐 混音 拾遗 sy", SettingsSubPage.HOME_LAYOUT),
             SettingsSearchEntry("AI 智能歌单与歌词翻译 (DeepSeek)", "API Key、模型、候选池、调用日志", "ai deepseek 歌单 翻译 诊断", SettingsSubPage.AI_CONFIG),
-            SettingsSearchEntry("元数据自动补全", "iTunes 封面、LRCLIB 歌词、Deezer 头像、维基简介", "元数据 封面 歌词 补全 lrclib itunes ysj", SettingsSubPage.METADATA),
+            SettingsSearchEntry("元数据自动补全", "封面来源、歌词简繁转换、歌手写真、批量补全", "元数据 封面 歌词 补全 lrclib itunes ysj", SettingsSubPage.METADATA),
             SettingsSearchEntry("应用说明与常见疑问", "在线/中断/离线区别、手势与波形浮签、快捷磁贴", "说明 帮助 区别 磁贴 波形 手势 sm bz", SettingsSubPage.GUIDE),
             SettingsSearchEntry("检查更新与关于", "版本号、GitHub Release 自动检测", "关于 更新 版本 github gy gx", SettingsSubPage.ABOUT)
         )
@@ -323,6 +326,7 @@ fun SettingsScreen(
         }
     }
 
+    val overviewScroll = rememberScrollState()
     AnimatedContent(
         targetState = activeSubPage,
         transitionSpec = {
@@ -346,7 +350,7 @@ fun SettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(overviewScroll)
                     .padding(bottom = 96.dp)
             ) {
                 // Header
@@ -457,7 +461,6 @@ fun SettingsScreen(
                                     title = entry.title,
                                     subtitle = "${entry.page.title} · ${entry.subtitle}",
                                     onClick = {
-                                        searchQuery = ""
                                         activeSubPage = entry.page
                                     }
                                 )
@@ -1159,6 +1162,40 @@ fun SettingsScreen(
                                 }
                             }
                             ItemDivider()
+                            Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                                Text("播放进度条", fontWeight = FontWeight.SemiBold)
+                                val choice = preferences.visuals.seekStyle.takeIf { it >= 0 }
+                                    ?: if (preferences.playerCoverStyle == PlayerCoverStyle.MINIMAL) 0 else 1
+                                repeat(2) { row ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        repeat(2) { col ->
+                                            val style = 2 * row + col
+                                            val selected = choice == style
+                                            val ink = SaltTheme.colors.highlight
+                                            Column(Modifier.weight(1f).padding(top = 8.dp)
+                                                .clip(com.helium.musicplayer.ui.theme.LocalHeliumCorners.current.smallShape)
+                                                .background(ink.copy(alpha = if (selected) .14f else .04f))
+                                                .clickable { onVisuals(preferences.visuals.copy(seekStyle = style)) }.padding(12.dp)) {
+                                                androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(28.dp)) {
+                                                    val cap = androidx.compose.ui.graphics.StrokeCap.Round
+                                                    if (style == 1 || style == 3) repeat(24) { i ->
+                                                        val h = if (style == 3) 6.dp.toPx() else (2 + (i*7)%9).dp.toPx()
+                                                        val x = size.width * (i+.5f)/24
+                                                        drawLine(ink.copy(alpha = if (i < 10) 1f else .28f), center.copy(x=x,y=center.y-h), center.copy(x=x,y=center.y+h), 2.dp.toPx(),cap)
+                                                    } else {
+                                                        val width = (if (style == 0) 3.dp else 8.dp).toPx()
+                                                        drawLine(ink.copy(alpha=.28f),center.copy(x=0f),center.copy(x=size.width),width,cap)
+                                                        drawLine(ink,center.copy(x=0f),center.copy(x=size.width*.4f),width,cap)
+                                                        if (style == 0) drawCircle(ink,5.dp.toPx(),center.copy(x=size.width*.4f))
+                                                    }
+                                                }
+                                                Text(listOf("默认","波形","胶囊","分段律动")[style] + if (selected) "  ✓" else "",color=if (selected) ink else SaltTheme.colors.text)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            ItemDivider()
                             ItemSwitcher(
                                 state = preferences.dynamicPlayerBackground,
                                 onChange = onToggleDynamicPlayerBg,
@@ -1205,7 +1242,7 @@ fun SettingsScreen(
                     }
 
                     SettingsSubPage.HOME_LAYOUT -> {
-                        ItemOuterTitle(text = "长按拖动调整顺序 · 顶部卡片固定")
+                        ItemOuterTitle(text = "长按拖动调整顺序")
                         RoundedColumn {
                             preferences.homeSectionOrder.forEachIndexed { idx, section ->
                                 val isVisible = section !in preferences.hiddenHomeSections
@@ -1215,11 +1252,11 @@ fun SettingsScreen(
                                         .fillMaxWidth()
                                         .graphicsLayer { translationY = drag; alpha = if (drag == 0f) 1f else .8f }
                                         .pointerInput(section,idx,preferences.homeSectionOrder) {
-                                            if (idx > 0) detectDragGesturesAfterLongPress(
+                                            detectDragGesturesAfterLongPress(
                                                 onDragCancel = { drag = 0f },
                                                 onDragEnd = {
                                                     val offset = kotlin.math.round(drag / size.height.coerceAtLeast(1)).toInt()
-                                                    onMoveHomeSection(idx, (idx + offset).coerceIn(1,preferences.homeSectionOrder.lastIndex))
+                                                    onMoveHomeSection(idx, (idx + offset).coerceIn(0,preferences.homeSectionOrder.lastIndex))
                                                     drag = 0f
                                                 }) { change, amount -> change.consume(); drag += amount.y }
                                         }
@@ -1253,26 +1290,26 @@ fun SettingsScreen(
                                         )
                                     }
                                     IconButton(
-                                        enabled = idx > 1,
+                                        enabled = idx > 0,
                                         onClick = { onMoveHomeSection(idx, idx - 1) },
                                         modifier = Modifier.size(32.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.ArrowUpward,
                                             contentDescription = "上移",
-                                            tint = if (idx > 1) SaltTheme.colors.text else SaltTheme.colors.subText.copy(alpha = 0.25f),
+                                            tint = if (idx > 0) SaltTheme.colors.text else SaltTheme.colors.subText.copy(alpha = 0.25f),
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
                                     IconButton(
-                                        enabled = idx > 0 && idx < preferences.homeSectionOrder.lastIndex,
+                                        enabled = idx < preferences.homeSectionOrder.lastIndex,
                                         onClick = { onMoveHomeSection(idx, idx + 1) },
                                         modifier = Modifier.size(32.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.ArrowDownward,
                                             contentDescription = "下移",
-                                            tint = if (idx > 0 && idx < preferences.homeSectionOrder.lastIndex) SaltTheme.colors.text else SaltTheme.colors.subText.copy(alpha = 0.25f),
+                                            tint = if (idx < preferences.homeSectionOrder.lastIndex) SaltTheme.colors.text else SaltTheme.colors.subText.copy(alpha = 0.25f),
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
@@ -1447,7 +1484,46 @@ fun SettingsScreen(
                     }
 
                     SettingsSubPage.METADATA -> {
-                        ItemOuterTitle(text = "公开免费元数据补全")
+                        val v = preferences.visuals
+                        var coverTemplate by remember(v.coverTemplate) { mutableStateOf(v.coverTemplate) }
+                        var extras by remember(v.extraLyrics) { mutableStateOf(v.extraLyrics) }
+                        var audioKey by remember(v.audioDbKey) { mutableStateOf(v.audioDbKey) }
+                        ItemOuterTitle(text = "中文歌词显示 · 本地转换，不改原文")
+                        RoundedColumn {
+                            Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                listOf("原文","简体","繁体").forEachIndexed { i, label ->
+                                    FilterPill(label, i == v.script, { onVisuals(v.copy(script=i)) }, Modifier.weight(1f))
+                                }
+                            }
+                            ItemSwitcher(state=v.bioSimplified,onChange={ onVisuals(v.copy(bioSimplified=it)) },text="歌手简介优先简体")
+                        }
+                        ItemOuterTitle(text = "封面来源 · 按选中顺序查询 iTunes")
+                        RoundedColumn {
+                            val regions = v.regions.split(",").filter { it.isNotEmpty() }
+                            FlowRow(Modifier.fillMaxWidth().padding(12.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                                listOf("cn" to "中国","tw" to "台湾","hk" to "香港","us" to "美国","jp" to "日本").forEach { (code,label) ->
+                                    val selected = code in regions
+                                    FilterPill(if (selected) "${regions.indexOf(code)+1} $label" else label, selected, {
+                                        val next = if (selected) regions-code else regions+code
+                                        onVisuals(v.copy(regions=next.joinToString(",")))
+                                    })
+                                }
+                            }
+                            ItemSwitcher(state=v.deezerCover,onChange={ onVisuals(v.copy(deezerCover=it)) },text="Deezer 封面候选")
+                        }
+                        ItemOuterTitle(text = "曲库维护")
+                        RoundedColumn {
+                            ItemSwitcher(state=v.wifiOnly,onChange={ onVisuals(v.copy(wifiOnly=it)) },text="仅在 Wi-Fi 下批量补全")
+                            Column(Modifier.fillMaxWidth().padding(horizontal=14.dp)) {
+                                Text(maintenance.ifBlank { "仅扫描当前曲库。补全时先检查原有歌词，再向已启用的来源查询缺失项。" },fontSize=13.sp,color=SaltTheme.colors.subText)
+                                Row {
+                                    androidx.compose.material3.TextButton({ onCheckMetadata(false) }) { Text("本地扫描") }
+                                    androidx.compose.material3.TextButton({ onCheckMetadata(true) }) { Text("批量补全") }
+                                    if (maintenance.startsWith("补全中")) androidx.compose.material3.TextButton(onStopMaintenance) { Text("取消") }
+                                }
+                            }
+                        }
+                        ItemOuterTitle(text = "元数据补全")
                         RoundedColumn {
                             ItemSwitcher(
                                 state = preferences.metadataEnrichEnabled,
@@ -1558,6 +1634,12 @@ fun SettingsScreen(
                                     )
                                     ItemDivider()
                                     ItemEditPassword(
+                                        text = audioKey, onChange = { audioKey = it }, hint = "TheAudioDB v1 Key · 歌手写真与专辑封面")
+                                    ItemEdit(text = coverTemplate, onChange = { coverTemplate = it },
+                                        hint = "封面 HTTPS 接口 · {title} {artist}")
+                                    ItemEdit(text = extras, onChange = { extras = it },
+                                        hint = "更多歌词接口 · 用英文分号分隔")
+                                    ItemEditPassword(
                                         text = lastFmKeyInput,
                                         onChange = { lastFmKeyInput = it },
                                         hint = "可选 Last.fm API Key"
@@ -1570,6 +1652,7 @@ fun SettingsScreen(
                                     ) {
                                         Button(
                                             onClick = {
+                                                onVisuals(v.copy(coverTemplate=coverTemplate.trim(),audioDbKey=audioKey.trim(),extraLyrics=extras.trim()))
                                                 onUpdateMetadataEnrich(
                                                     null, null, null, null, null, null, null, null, null,
                                                     customLyricsUrlInput,

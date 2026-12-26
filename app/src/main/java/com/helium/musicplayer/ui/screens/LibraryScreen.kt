@@ -99,7 +99,7 @@ private fun LibraryMenu(label: String, options: List<String>, select: (Int) -> U
             modifier = Modifier.clickable { open = true }.padding(horizontal = 8.dp, vertical = 12.dp))
         androidx.compose.material3.DropdownMenu(open, { open = false }, containerColor = SaltTheme.colors.subBackground) {
             options.forEachIndexed { i, text ->
-                androidx.compose.material3.DropdownMenuItem({ Text(text) }, { open = false; select(i) })
+                androidx.compose.material3.DropdownMenuItem({ Text(if (label == "$text ▾") "✓  $text" else text) }, { open = false; select(i) })
             }
         }
     }
@@ -851,10 +851,11 @@ private fun AlbumsGridContent(
         )
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
-                LibraryMenu(when(columns) { 1 -> "列表 ▾"; 2 -> "双列 ▾"; else -> "三列 ▾" }, listOf("详细列表","大封面","紧凑网格")) {
+                LibraryMenu(when(columns) { 1 -> "列表 ▾"; 2 -> "双列 ▾"; else -> "三列 ▾" }, listOf("列表","双列","三列")) {
                     columns = it + 1; prefs.edit().putInt("albums", columns).apply()
                 }
             }

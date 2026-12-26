@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material.icons.Icons
@@ -39,6 +40,7 @@ internal fun queueDropIndex(from: Int, offset: Float, rowHeight: Int, count: Int
     (from + (offset / rowHeight.coerceAtLeast(1)).roundToInt()).coerceIn(0, (count - 1).coerceAtLeast(0))
 
 @Composable
+@OptIn(ExperimentalMaterial3Api::class)
 internal fun PlaybackQueue(
     state: PlaybackUiState, dark: Boolean, close: () -> Unit, select: (Int) -> Unit,
     move: (Int, Int) -> Unit, remove: (Int) -> Unit, restore: (Int, Track, QueueItemOrigin) -> Unit,
@@ -60,10 +62,20 @@ internal fun PlaybackQueue(
     var drop by remember(songs) { mutableIntStateOf(-1) }
     var dy by remember(songs) { mutableFloatStateOf(0f) }
     var step by remember { mutableIntStateOf(1) }
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(0.94f).clip(corners.cardShape).background(bg)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    ModalBottomSheet(onDismissRequest = close, containerColor = bg, shape = corners.sheetShape,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        var expanded by remember { mutableStateOf(false) }
+        Column(Modifier.fillMaxWidth().fillMaxHeight(if (expanded) .92f else .68f).background(bg)) {
+
+            Row(Modifier.fillMaxWidth().pointerInput(expanded) {
+                var distance = 0f
+                detectVerticalDragGestures(onDragStart = { distance = 0f }, onDragEnd = {
+                    if (distance < -28.dp.toPx()) expanded = true
+                    if (distance > 28.dp.toPx()) { if (expanded) expanded = false else close() }
+                }) { change, delta -> change.consume(); distance += delta }
+            }.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(close) { Icon(Icons.Rounded.KeyboardArrowDown, "关闭", tint = fg) }
+                Text(if (expanded) "收起" else "展开", Modifier.clickable { expanded = !expanded }.padding(6.dp), color = accent)
                 Text("队列 · ${songs.size}", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = fg,
                     modifier = Modifier.weight(1f))
                 IconButton({ scope.launch { if (current in songs.indices) list.animateScrollToItem(current) } }) {
@@ -106,7 +118,7 @@ internal fun PlaybackQueue(
                                     if (dx < -size.width * 0.28f) dismiss()
                                     dx = 0f
                                 }) { change, amount -> change.consume(); dx = (dx + amount).coerceIn(-size.width.toFloat(), 0f) }
-                            }.clickable { select(i); close() }.semantics {
+                            }.clickable { select(i) }.semantics {
                                 customActions = buildList {
                                     if (i > 0) add(CustomAccessibilityAction("上移") { move(i, i - 1); true })
                                     if (i < songs.lastIndex) add(CustomAccessibilityAction("下移") { move(i, i + 1); true })

@@ -127,6 +127,7 @@ class AppContainer(context: Context) {
 
     val metadataEnrichmentService: com.helium.musicplayer.data.metadata.MetadataEnrichmentService =
         com.helium.musicplayer.data.metadata.MetadataEnrichmentService(
+            appContext = appContext,
             httpClient = httpClient,
             cacheDao = database.libraryCacheDao()
         )

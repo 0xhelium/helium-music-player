@@ -7,6 +7,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -254,98 +255,10 @@ fun HomeScreen(
                 }
             }
 
-            val welcome = HomeSectionKind.HERO in visibleSections
-            if (currentTrackId != null || welcome) item(key = "home_feature") {
-                val count = if (currentTrackId != null && welcome) 2 else 1
-                val pager = androidx.compose.foundation.pager.rememberPagerState { count }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    androidx.compose.foundation.pager.HorizontalPager(
-                        state = pager, modifier = Modifier.fillMaxWidth(), beyondViewportPageCount = count - 1
-                    ) { page ->
-                        if (page == 0 && currentTrackId != null) {
-                            playerCard()
-                        } else {
-                            val accent = SaltTheme.colors.highlight
-                            val heroBrush = Brush.linearGradient(
-                                colors = listOf(
-                                    accent.copy(alpha = 0.94f),
-                                    accent.copy(alpha = 0.72f)
-                                )
-                            )
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp)
-                                    .clip(cardShape)
-                                    .background(heroBrush)
-                                    .padding(14.dp)
-                            ) {
-                                Text(
-                                    text = heroGreeting,
-                                    color = Color.White,
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                if (primaryServer != null) {
-                                    Spacer(modifier = Modifier.height(3.dp))
-                                    Text(
-                                        text = "为你从「${extractServerHost(primaryServer.baseUrl)}」挑选 — 接着听、发现新的、回到熟悉的",
-                                        color = Color.White.copy(alpha = 0.82f),
-                                        fontSize = 11.5.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    HeroStatBlock(
-                                        count = libraryState.displayTrackCount,
-                                        label = "曲目",
-                                        accent = Color(0xFF6B5A14),
-                                        onClick = { onNavigateLibraryTab(LibraryTab.TRACKS) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    HeroStatBlock(
-                                        count = libraryState.displayAlbumCount,
-                                        label = "专辑",
-                                        accent = Color(0xFFB33A2B),
-                                        onClick = { onNavigateLibraryTab(LibraryTab.ALBUMS) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    HeroStatBlock(
-                                        count = libraryState.displayArtistCount,
-                                        label = "歌手",
-                                        accent = Color(0xFF7D6515),
-                                        onClick = { onNavigateLibraryTab(LibraryTab.ARTISTS) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    HeroStatBlock(
-                                        count = libraryState.displayPlaylistCount,
-                                        label = "歌单",
-                                        accent = Color(0xFF4F5D3A),
-                                        onClick = onNavigatePlaylistsTab,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (count > 1) Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        repeat(count) { index ->
-                            val selected = index == pager.currentPage
-                            Box(Modifier.width(if (selected) 16.dp else 5.dp).height(5.dp)
-                                .clip(CircleShape).background(if (selected) SaltTheme.colors.highlight else SaltTheme.colors.stroke))
-                        }
-                    }
-                }
-            }
+            if (currentTrackId != null) item(key = "home_feature") { playerCard() }
 
             visibleSections.forEach { section ->
                 when (section) {
-                    HomeSectionKind.HERO -> Unit
                     HomeSectionKind.PICKS -> if (picks.isNotEmpty()) item(key = "daily") {
                         Column {
                             SectionHeader(title = when(hour) {
@@ -588,48 +501,6 @@ fun HomeScreen(
 }
 
 @Composable
-private fun HeroStatBlock(
-    count: Int,
-    label: String,
-    accent: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val countText = count.toString()
-    val numberFontSize = when {
-        countText.length >= 6 -> 13.sp
-        countText.length == 5 -> 15.sp
-        countText.length == 4 -> 17.sp
-        else -> 20.sp
-    }
-    val corners = LocalHeliumCorners.current
-    Column(
-        modifier = modifier
-            .bouncyClickable(onClick = onClick)
-            .clip(corners.smallShape)
-            .background(Color.White.copy(alpha = 0.94f))
-            .padding(horizontal = 6.dp, vertical = 8.dp)
-    ) {
-        Text(
-            text = countText,
-            color = accent,
-            fontSize = numberFontSize,
-            letterSpacing = if (countText.length >= 5) (-0.5).sp else 0.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Visible
-        )
-        Text(
-            text = label,
-            color = Color(0xFF6B6559),
-            fontSize = 11.sp,
-            maxLines = 1
-        )
-    }
-}
-
-@Composable
 private fun SectionHeader(
     title: String,
     subtitle: String? = null,
@@ -660,12 +531,19 @@ private fun SectionHeader(
         }
         Spacer(modifier = Modifier.weight(1f))
         if (!actionText.isNullOrBlank() && onActionClick != null) {
+            val spin = remember { androidx.compose.runtime.mutableIntStateOf(0) }
+            if (actionText == "换一批 ↻") {
+                val angle = androidx.compose.animation.core.animateFloatAsState(spin.intValue * 360f,
+                    androidx.compose.animation.core.tween(if (com.helium.musicplayer.ui.theme.rememberReducedMotionEnabled()) 0 else 320), label = "refresh")
+                Text("↻", Modifier.clickable { spin.intValue++; onActionClick() }.padding(6.dp)
+                    .graphicsLayer { rotationZ = angle.value }, color = SaltTheme.colors.highlight)
+            }
             Text(
-                text = "$actionText  ›",
+                text = if (actionText == "换一批 ↻") "换一批" else "$actionText  ›",
                 color = SaltTheme.colors.highlight,
                 fontSize = 13.sp,
                 modifier = Modifier
-                    .clickable(onClick = onActionClick)
+                    .clickable { spin.intValue++; onActionClick() }
                     .padding(vertical = 6.dp)
             )
         }
@@ -696,8 +574,8 @@ private fun RediscoveryCard(
     songs: List<Track>, title: String, wide: Boolean, onOpen: () -> Unit, modifier: Modifier
 ) {
     val corners = LocalHeliumCorners.current
-    val surface = modifier.clip(corners.cardShape).background(SaltTheme.colors.subBackground)
-        .bouncyClickable(onClick = onOpen).padding(12.dp)
+    val surface = modifier.bouncyClickable(onClick = onOpen).clip(corners.cardShape)
+        .background(SaltTheme.colors.subBackground).padding(12.dp)
     val label: @Composable () -> Unit = {
         Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
         Text("${songs.size} 首", color = SaltTheme.colors.text.copy(alpha = 0.68f), fontSize = 12.sp)

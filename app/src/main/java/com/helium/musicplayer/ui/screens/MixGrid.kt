@@ -62,8 +62,8 @@ internal fun MixGrid(
                         val selected = tile.selected
                         val idx = tiles.indexOf(tile)
                         val song = artwork.getOrNull(idx)
-                        Box(Modifier.weight(1f).height(124.dp).clip(shape).background(tile.tint)
-                            .bouncyClickable(onClick = tile.onClick)) {
+                        Box(Modifier.weight(1f).height(124.dp).bouncyClickable(onClick = tile.onClick)
+                            .clip(shape).background(tile.tint)) {
                             if (song != null) com.helium.musicplayer.ui.components.CoverArt(song.coverArtUrl, tile.title,
                                 Modifier.matchParentSize(), cornerRadius = 0.dp)
                             Box(Modifier.matchParentSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(

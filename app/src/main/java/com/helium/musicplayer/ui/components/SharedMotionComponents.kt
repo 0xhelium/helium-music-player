@@ -3,6 +3,7 @@ package com.helium.musicplayer.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -173,6 +174,8 @@ fun ElasticSegmentedControl(
  */
 @Composable
 fun WaveformSeekBar(
+    style: Int = 1,
+    playing: Boolean = false,
     trackId: String,
     positionMs: Long,
     durationMs: Long,
@@ -196,6 +199,12 @@ fun WaveformSeekBar(
     var isCancelPreview by remember(trackId) { mutableStateOf(false) }
     var barWidthPx by remember { mutableFloatStateOf(1f) }
 
+    val pulse = if (style == 3 && playing && !reducedMotion) {
+        val loop = androidx.compose.animation.core.rememberInfiniteTransition(label = "segment")
+        loop.animateFloat(initialValue = .7f, targetValue = .98f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                androidx.compose.animation.core.tween(650), androidx.compose.animation.core.RepeatMode.Reverse), label="now")
+    } else null
     // Deterministic organic waveform bars for the track (56 bars)
     val barHeights = remember(trackId) {
         val seed = trackId.hashCode()
@@ -348,6 +357,17 @@ fun WaveformSeekBar(
                 val centerY = size.height / 2f
                 val activeEdgeX = displayFraction * size.width
                 val maxBarH = size.height * 0.92f
+                if (style == 0 || style == 2) {
+                    val stroke = (if (style == 0) 3.dp else if (isScrubbing) 12.dp else 8.dp).toPx()
+                    val start = Offset(stroke / 2, centerY)
+                    val end = Offset(size.width - stroke / 2, centerY)
+                    val thumb = Offset(activeEdgeX.coerceIn(start.x, end.x), centerY)
+                    drawLine(inactiveColor, start, end, stroke, androidx.compose.ui.graphics.StrokeCap.Round)
+                    if (displayFraction > 0f) drawLine(if (isCancelPreview) inactiveColor else activeColor,
+                        start, thumb, stroke, androidx.compose.ui.graphics.StrokeCap.Round)
+                    if (style == 0) drawCircle(activeColor, (if (isScrubbing) 7.dp else 5.dp).toPx(), thumb)
+                    return@Canvas
+                }
 
                 for (i in 0 until count) {
                     val x = i * slotW + (slotW - barW) / 2f
@@ -357,7 +377,7 @@ fun WaveformSeekBar(
                     val thumbBoost = if (isScrubbing && distToThumb < slotW * 3f) {
                         1f + (1f - distToThumb / (slotW * 3f)) * 0.25f
                     } else 1f
-                    val h = (barHeights[i] * maxBarH * (if (isPlayed) activeScaleY else 1f) * thumbBoost)
+                    val h = ((if (style == 3) (if (distToThumb <= slotW / 2) (pulse?.value ?: .88f) else .5f) else barHeights[i]) * maxBarH * (if (isPlayed) activeScaleY else 1f) * thumbBoost)
                         .coerceIn(4.dp.toPx(), size.height)
                     val color = when {
                         isCancelPreview && isPlayed -> activeColor.copy(alpha = 0.45f)
@@ -407,6 +427,11 @@ fun TrackActionSheet(
     onRemoveFromPlaylist: (() -> Unit)? = null
 ) {
     val corners = LocalHeliumCorners.current
+    val (pending, cancel) = com.helium.musicplayer.ui.LocalMixAction.current
+    var waiting by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(pending) {
+        if (pending != null) waiting = true else if (waiting) onDismiss()
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = SaltTheme.colors.subBackground,
@@ -513,7 +538,9 @@ fun TrackActionSheet(
                 if (onPlayNow != null) {
                     add(SheetActionRowModel(Icons.Rounded.PlayArrow, "立即播放", null, null, onPlayNow))
                 }
-                if (onStartTrackMix != null) {
+                if (pending != null) add(SheetActionRowModel(Icons.Rounded.Radio,
+                    "生成混音中 · 取消", pending, null, cancel))
+                if (pending == null && onStartTrackMix != null) {
                     add(
                         SheetActionRowModel(
                             Icons.Rounded.AutoAwesome,
@@ -524,7 +551,7 @@ fun TrackActionSheet(
                         )
                     )
                 }
-                if (onStartArtistMix != null && track.artist.isNotBlank()) {
+                if (pending == null && onStartArtistMix != null && track.artist.isNotBlank()) {
                     add(
                         SheetActionRowModel(
                             Icons.Rounded.Radio,
@@ -587,7 +614,7 @@ fun TrackActionSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    onDismiss()
+                                    if (row.action !== onStartTrackMix && row.action !== onStartArtistMix) onDismiss()
                                     row.action()
                                 }
                                 .padding(horizontal = 14.dp, vertical = 12.dp),

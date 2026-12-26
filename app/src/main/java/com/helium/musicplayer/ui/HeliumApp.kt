@@ -1,6 +1,8 @@
 @file:OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
 package com.helium.musicplayer.ui
 
+import com.helium.musicplayer.ui.theme.musicSurface
+
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -120,6 +122,7 @@ private enum class MainTab(val label: String, val icon: ImageVector) {
     PLAYLISTS("歌单", Icons.AutoMirrored.Rounded.QueueMusic)
 }
 
+internal val LocalMixAction = androidx.compose.runtime.compositionLocalOf<Pair<String?, () -> Unit>> { null to {} }
 internal val LocalPlayerInset = androidx.compose.runtime.compositionLocalOf { 16.dp }
 
 private sealed interface SubRoute {
@@ -144,6 +147,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
     val homeDashboardState by viewModel.homeDashboardState.collectAsStateWithLifecycle()
+    val pendingMix by viewModel.mixStatus.collectAsStateWithLifecycle()
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
     val searchState by viewModel.searchState.collectAsStateWithLifecycle()
     val albumDetail by viewModel.albumDetail.collectAsStateWithLifecycle()
@@ -341,7 +345,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
         else -> null
     }
     val detailColor = com.helium.musicplayer.ui.components.artworkAccent(art, null)
-    val fused = preferences.visuals.fused && subRouteStack.isEmpty()
+    val fused = preferences.visuals.fused
     HeliumTheme(
         visuals = preferences.visuals, tint = detailColor ?: songColor,
         themeMode = preferences.themeMode,
@@ -350,11 +354,12 @@ fun HeliumApp(viewModel: HeliumViewModel) {
     ) {
         val playbackAccent = songColor ?: SaltTheme.colors.highlight
         val darkPage = SaltTheme.configs.isDarkTheme
-        LaunchedEffect(darkPage, showNowPlaying) {
+        val photoHeader = subRouteStack.lastOrNull() is SubRoute.ArtistDetail
+        LaunchedEffect(darkPage, showNowPlaying, photoHeader) {
             val win = (context as? android.app.Activity)?.window
             if (win != null && !showNowPlaying) {
                 androidx.core.view.WindowCompat.getInsetsController(win, win.decorView).apply {
-                    isAppearanceLightStatusBars = !darkPage
+                    isAppearanceLightStatusBars = !darkPage && !photoHeader
                     isAppearanceLightNavigationBars = !darkPage
                 }
             }
@@ -372,8 +377,9 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                         scaleY = backdropScale
                         alpha = backdropAlpha
                     }
-                    .statusBarsPadding()
+                    .background(if (fused && (song != null || subRouteStack.isEmpty())) SaltTheme.colors.subBackground else SaltTheme.colors.background)
                     .navigationBarsPadding()
+                    .musicSurface()
             ) {
                 Box(modifier = Modifier.weight(1f)) {
                     val activeSubRoute = subRouteStack.lastOrNull()
@@ -384,7 +390,8 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                         preferences.miniPlayerStyle == com.helium.musicplayer.core.model.MiniPlayerStyle.FROSTED_GLASS &&
                         activeSubRoute !is SubRoute.Tools && activeSubRoute !is SubRoute.ServerEditor
                     ) rememberGraphicsLayer() else null
-                    androidx.compose.runtime.CompositionLocalProvider(LocalPlayerInset provides inset) {
+                    androidx.compose.runtime.CompositionLocalProvider(LocalPlayerInset provides inset,
+                        LocalMixAction provides (pendingMix to viewModel::cancelMix)) {
                     androidx.compose.animation.SharedTransitionLayout(Modifier.fillMaxSize()) {
                     val shared = this
                     AnimatedContent(
@@ -422,8 +429,10 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                         },
                         label = "subRouteTransition"
                     ) { route ->
+                        val routeScope = this
+                        Box(if (route is SubRoute.ArtistDetail) Modifier.fillMaxSize() else Modifier.fillMaxSize().statusBarsPadding()) {
                         androidx.compose.runtime.CompositionLocalProvider(com.helium.musicplayer.ui.theme.LocalArtwork provides
-                            if (reducedMotion) null else (shared to this)) {
+                            if (reducedMotion) null else (shared to routeScope)) {
                         if (route != null) {
                             when (route) {
                                 is SubRoute.Bucket -> {
@@ -610,6 +619,9 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                             lastFmApiKey = lfm
                                         )
                                     },
+                                    maintenance = viewModel.maintenance.collectAsStateWithLifecycle().value,
+                                    onCheckMetadata = viewModel::checkMetadata,
+                                    onStopMaintenance = viewModel::stopMaintenance,
                                     onClearMetadataEnrichCache = { viewModel.clearMetadataEnrichCache() },
                                     onSelectCacheLimitMb = { viewModel.setStreamCacheLimitMb(it) },
                                     onClearStreamCache = { viewModel.clearStreamCache() },
@@ -633,6 +645,8 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     listened = remember(recentPlayHistory) { recentPlayHistory.map { it.trackId }.toSet() },
                                     onArtist = { pushRoute(SubRoute.ArtistDetail(viewModel.openArtistForTrack(it))) },
                                     state = albumDetail,
+                                    otherAlbums = libraryState.albums,
+                                    onAlbum = { album -> viewModel.openAlbum(album); pushRoute(SubRoute.AlbumDetail(album)) },
                                     currentTrackId = playbackState.currentTrack?.id,
                                     isPlaying = playbackState.isPlaying,
                                     activeDownloads = activeDownloads,
@@ -658,6 +672,8 @@ fun HeliumApp(viewModel: HeliumViewModel) {
 
                                 is SubRoute.ArtistDetail -> ArtistDetailScreen(
                                     state = artistDetail,
+                                    historyCounts = remember(recentPlayHistory) { recentPlayHistory.groupingBy { it.trackId }.eachCount() },
+                                    onMix = viewModel::startMixFromArtist,
                                     libraryTracks = libraryState.tracks,
                                     currentId = playbackState.currentTrack?.id,
                                     isPlaying = playbackState.isPlaying,
@@ -750,7 +766,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                                 previous = { viewModel.playbackController.skipPrevious() },
                                                 toggle = { viewModel.playbackController.togglePlayPause() },
                                                 next = { viewModel.playbackController.skipNext() },
-                                                queue = { requestQueue = true; dismissedNowPlayingByGesture = false; showNowPlaying = true }
+                                                queue = { requestQueue = true }
                                             )
                                         },
                                         listState = homeListState,
@@ -885,10 +901,9 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                 }
                             }
                         }
+                        }
+                        }
                     }
-
-                    }
-
                     }
                     }
                     // Floating MiniPlayerBar + Actionable Playback Error / Recovery Strip
@@ -976,7 +991,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                         ) {
                             MiniPlayerBar(
                                 fused = fused,
-                                openQueue = { requestQueue = true; dismissedNowPlayingByGesture = false; showNowPlaying = true },
+                                openQueue = { requestQueue = true },
                                 backdrop = backdrop,
                                 modifier = Modifier.onSizeChanged { barHeight = with(density) { it.height.toDp() } },
                                 accent = playbackAccent,
@@ -1101,14 +1116,27 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                     scaleX = 0.94f + 0.06f * fraction
                     alpha = (fraction * 6).coerceIn(0f, 1f)
                 }) {
+                val siblings = remember(song?.id, libraryState.tracks) {
+                    if (song?.albumId.isNullOrBlank()) emptyList() else
+                        libraryState.tracks.filter { it.sourceId == song?.sourceId && it.albumId == song?.albumId }
+                            .distinctBy { it.id }.takeIf { group -> group.any { it.id == song?.id } }.orEmpty()
+                }
                 NowPlayingScreen(
+                    albumCount = siblings.size,
+                    restoreCover = if (song?.coverArtKey?.startsWith("enriched:") == true) ({
+                        viewModel.restoreTrackCover(song.id)
+                    }) else null,
+                    onAlbumCover = { url, source ->
+                        siblings.forEach { viewModel.playbackController.applyManualCover(it.id,url,source) }
+                        viewModel.showBanner("已选择同专辑 ${siblings.size} 首歌曲")
+                    },
                     onAddToPlaylist = { picker = listOf(it) },
                     onDownload = viewModel::downloadTrack,
-                    openQueue = requestQueue,
-                    onQueueOpened = { requestQueue = false },
+
                     playbackState = playbackState,
                     dynamicBackgroundEnabled = preferences.dynamicPlayerBackground,
                     coverStyle = preferences.playerCoverStyle,
+                    pendingMix = pendingMix, cancelMix = viewModel::cancelMix,
                     lyricAppearance = preferences.lyricAppearance,
                     lyricAlignmentLeft = preferences.lyricAlignmentLeft,
                     metadataEnrichEnabled = preferences.metadataEnrichEnabled,
@@ -1195,6 +1223,20 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                 }
             }
 
+            if (requestQueue) {
+                val controller = viewModel.playbackController
+                com.helium.musicplayer.ui.screens.PlaybackQueue(playbackState, false,
+                    { requestQueue = false }, controller::skipToQueueIndex, controller::moveQueueItem,
+                    controller::removeFromQueue, { i, t, origin -> controller.insertTrackAt(i, t, origin) },
+                    controller::clearUpcomingQueue, { viewModel.clearActiveMixState(); controller.clearQueue() },
+                    { tracks -> requestQueue = false; saveList = SaveList("播放队列", tracks) },
+                    { viewModel.setAutoplayEnabled(it) })
+            }
+            if (pendingMix != null && !showNowPlaying) {
+                Text("正在生成 $pendingMix 混音  ·  取消", Modifier.align(Alignment.TopCenter).statusBarsPadding()
+                    .background(SaltTheme.colors.subBackground).clickable { viewModel.cancelMix() }.padding(14.dp),
+                    color = SaltTheme.colors.text)
+            }
             // Crisp subtle-corner floating toast banner
             AnimatedVisibility(
                 visible = statusBanner != null,

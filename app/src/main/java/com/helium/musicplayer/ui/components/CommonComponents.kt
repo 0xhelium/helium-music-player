@@ -121,7 +121,9 @@ fun CoverArt(
     modifier: Modifier = Modifier,
     cacheKey: String? = null,
     cornerRadius: Dp = 6.dp,
-    isAlbumPlaceholder: Boolean = false
+    isAlbumPlaceholder: Boolean = false,
+    imageAlignment: Alignment = Alignment.Center,
+    scale: ContentScale = ContentScale.Crop
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val shape = RoundedCornerShape(cornerRadius)
@@ -185,7 +187,7 @@ fun CoverArt(
             SubcomposeAsyncImage(
                 model = request,
                 contentDescription = contentDescription,
-                contentScale = ContentScale.Crop,
+                contentScale = scale, alignment = imageAlignment,
                 modifier = Modifier.fillMaxSize(),
                 loading = { FallbackArtwork() },
                 error = { FallbackArtwork() }
@@ -665,18 +667,20 @@ fun MiniPlayerBar(
         val line = SaltTheme.colors.highlight
         val bg = SaltTheme.colors.subBackground
         Column(modifier.fillMaxWidth().background(bg).clickable(onClick = onOpenNowPlaying)) {
-            Box(Modifier.fillMaxWidth().height(2.dp).background(line.copy(alpha = .12f))) {
-                Box(Modifier.fillMaxWidth(progress).height(2.dp).background(line))
-            }
             Row(Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Brush.verticalGradient(
-                listOf(animatedGlowAccent.copy(alpha = .13f), Color.Transparent))).padding(start = 16.dp, end = 6.dp, top = 7.dp, bottom = 5.dp),
+                listOf(animatedGlowAccent.copy(alpha = .13f), Color.Transparent))).padding(start = 16.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                CoverArt(track.coverArtUrl, track.displayTitle, Modifier.size(44.dp), cornerRadius = corners.small)
+                CoverArt(track.coverArtUrl, track.displayTitle, Modifier.size(39.dp), cornerRadius = corners.small)
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     Text(track.displayTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(activeMiniLyric ?: track.artist, fontSize = 12.sp, color = SaltTheme.colors.subText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 androidx.compose.material3.IconButton(onTogglePlayPause) {
+                    androidx.compose.foundation.Canvas(Modifier.size(34.dp)) {
+                        val stroke = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                        drawCircle(line.copy(alpha = .18f), style = stroke)
+                        drawArc(line, -90f, progress * 360f, false, style = stroke)
+                    }
                     Icon(if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "播放或暂停", tint = ink)
                 }
                 androidx.compose.material3.IconButton(openQueue) { Icon(Icons.AutoMirrored.Rounded.QueueMusic, "播放队列", tint = ink) }

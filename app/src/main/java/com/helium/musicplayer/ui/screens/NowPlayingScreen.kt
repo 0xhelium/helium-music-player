@@ -150,8 +150,8 @@ import kotlinx.coroutines.withContext
 fun NowPlayingScreen(
     onAddToPlaylist: (Track) -> Unit,
     onDownload: (Track) -> Unit,
-    openQueue: Boolean = false,
-    onQueueOpened: () -> Unit = {},
+    pendingMix: String? = null,
+    cancelMix: () -> Unit = {},
     playbackState: PlaybackUiState,
     dynamicBackgroundEnabled: Boolean,
     coverStyle: PlayerCoverStyle = PlayerCoverStyle.CLASSIC,
@@ -167,6 +167,9 @@ fun NowPlayingScreen(
     onOpenArtistByTrack: (Track) -> Unit = {},
     onOpenAlbumByTrack: (Track) -> Unit = {},
     onSearchCoverCandidates: suspend (title: String, artist: String) -> List<com.helium.musicplayer.data.metadata.CoverCandidate> = { _, _ -> emptyList() },
+    albumCount: Int = 0,
+    onAlbumCover: (String,String) -> Unit = { _,_ -> },
+    restoreCover: (() -> Unit)? = null,
     onApplyManualCover: (trackId: String, coverUrl: String, sourceName: String) -> Unit = { _, _, _ -> },
     onSearchLyricsCandidates: suspend (title: String, artist: String) -> List<com.helium.musicplayer.data.metadata.LyricsCandidate> = { _, _ -> emptyList() },
     onApplyManualLyrics: (trackId: String, syncedLrc: String?, plainText: String?, sourceName: String) -> Unit = { _, _, _, _ -> },
@@ -218,13 +221,12 @@ fun NowPlayingScreen(
     val coroutineScope = rememberCoroutineScope()
     val showLyrics = pagerState.currentPage == 1
     var showQueueSheet by remember { mutableStateOf(false) }
-    LaunchedEffect(openQueue) {
-        if (openQueue) {
-            showQueueSheet = true
-            onQueueOpened()
-        }
-    }
     var showMoreSheet by remember { mutableStateOf(false) }
+    var mixing by remember { mutableStateOf(false) }
+    LaunchedEffect(pendingMix) {
+        if (pendingMix != null) mixing = true
+        else if (mixing) { showMoreSheet = false; mixing = false }
+    }
     var showSleepSheet by remember { mutableStateOf(false) }
     var showEqSheet by remember { mutableStateOf(false) }
     var showSpecsDialog by remember { mutableStateOf(false) }
@@ -261,6 +263,16 @@ fun NowPlayingScreen(
     val coverCacheKey = track?.coverArtKey?.let { "cover:${track.sourceId}:$it" }
 
     val syncedLines = playbackState.lyrics?.syncedLines.orEmpty()
+    val viewForLyrics = androidx.compose.ui.platform.LocalView.current
+    val reading = (isLandscape || showLyrics || coverStyle == PlayerCoverStyle.LYRICS_FIRST) &&
+        playbackState.lyrics?.isEmpty == false && !showQueueSheet && !showMoreSheet &&
+        !showSleepSheet && !showEqSheet && !showSpecsDialog && !showPosterSheet &&
+        !showStyleSheet && !showSpeedSheet && !showCoverPickerSheet && !showLyricsPickerSheet
+    if (reading) androidx.compose.runtime.DisposableEffect(viewForLyrics) {
+        val previous = viewForLyrics.keepScreenOn
+        viewForLyrics.keepScreenOn = true
+        onDispose { viewForLyrics.keepScreenOn = previous }
+    }
     val lyricTime = playbackState.positionMs + playbackState.lyricOffsetMs
     val activeLyricIndex = syncedLines.binarySearch { it.timestampMs.compareTo(lyricTime + 120L) }
         .let { if (it >= 0) it else (-it - 2).coerceAtLeast(0) }
@@ -1008,23 +1020,16 @@ fun NowPlayingScreen(
                 }
             }
 
-            if (minimal) {
-                var seeking by remember(track.id) { mutableStateOf<Float?>(null) }
-                val duration = playbackState.durationMs.coerceAtLeast(1L)
-                androidx.compose.material3.Slider(value = seeking ?: (playbackState.positionMs.toFloat() / duration).coerceIn(0f,1f),
-                    onValueChange = { seeking = it }, onValueChangeFinished = {
-                        seeking?.let { onSeekTo((it * duration).toLong()) }; seeking = null
-                    }, colors = androidx.compose.material3.SliderDefaults.colors(thumbColor = fgPrimary,
-                        activeTrackColor = fgPrimary, inactiveTrackColor = fgSecondary.copy(alpha = .22f)))
-            } else
             com.helium.musicplayer.ui.components.WaveformSeekBar(
+                playing = playbackState.isPlaying,
+                style = com.helium.musicplayer.ui.theme.LocalVisuals.current.seekStyle.takeIf { it >= 0 } ?: if (minimal) 0 else 1,
                 trackId = track.id,
                 positionMs = playbackState.positionMs,
                 durationMs = playbackState.durationMs,
                 syncedLines = syncedLines,
                 lyricOffsetMs = playbackState.lyricOffsetMs,
                 activeColor = if (isImmersivePortrait) Color.White else SaltTheme.colors.highlight,
-                inactiveColor = if (isImmersivePortrait) Color.White.copy(alpha = 0.24f) else SaltTheme.colors.stroke,
+                inactiveColor = if (isImmersivePortrait) Color.White.copy(alpha = 0.24f) else SaltTheme.colors.text.copy(alpha = .21f),
                 bubbleBgColor = if (isImmersivePortrait) Color.Black.copy(alpha = 0.82f) else SaltTheme.colors.highlight,
                 bubbleFgColor = if (isImmersivePortrait) Color.White else SaltTheme.colors.onHighlight,
                 onSeekTo = onSeekTo,
@@ -1266,6 +1271,12 @@ fun NowPlayingScreen(
         }
     }
 
+    if (pendingMix != null && !showMoreSheet) {
+        androidx.compose.ui.window.Popup(alignment = Alignment.TopCenter) {
+            Text("正在生成 $pendingMix 混音 · 取消",Modifier.statusBarsPadding().background(SaltTheme.colors.subBackground)
+                .clickable { cancelMix() }.padding(14.dp),color=SaltTheme.colors.text)
+        }
+    }
     if (showMoreSheet) {
         val bg = if (isImmersivePortrait) Color(0xFF191B20) else SaltTheme.colors.subBackground
         val fg = if (isImmersivePortrait) Color.White else SaltTheme.colors.text
@@ -1276,8 +1287,8 @@ fun NowPlayingScreen(
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)
                 .padding(bottom = 18.dp)) {
                 @Composable
-                fun Action(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, action: () -> Unit) {
-                    Row(Modifier.fillMaxWidth().clickable { showMoreSheet = false; action() }.padding(vertical = 13.dp),
+                fun Action(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, dismiss: Boolean = true, action: () -> Unit) {
+                    Row(Modifier.fillMaxWidth().clickable { if (dismiss) showMoreSheet = false; action() }.padding(vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         Icon(icon, null, tint = fg, modifier = Modifier.size(22.dp))
                         Text(label, color = fg, modifier = Modifier.weight(1f))
@@ -1320,8 +1331,10 @@ fun NowPlayingScreen(
                     Action(Icons.Rounded.Add, "添加到歌单") { onAddToPlaylist(track) }
                     if (track.sourceType != SourceType.LOCAL && !track.isDownloadedOffline)
                         Action(Icons.Rounded.Download, "离线下载") { onDownload(track) }
-                    Action(Icons.Rounded.Shuffle, "歌曲混音") { onStartTrackMix(track) }
-                    Action(Icons.Rounded.GraphicEq, "歌手混音") { onStartArtistMix(track.artist) }
+                    if (pendingMix == null) {
+                        Action(Icons.Rounded.Shuffle, "歌曲混音", dismiss = false) { onStartTrackMix(track) }
+                        Action(Icons.Rounded.GraphicEq, "歌手混音", dismiss = false) { onStartArtistMix(track.artist) }
+                    } else Text("正在生成 $pendingMix 混音 · 取消", Modifier.clickable { cancelMix() }.padding(14.dp), color = fgPrimary)
                     androidx.compose.material3.HorizontalDivider(color = fg.copy(alpha = 0.1f))
                     Action(Icons.Rounded.Person, "查看歌手") { onOpenArtistByTrack(track) }
                     Action(Icons.Rounded.Album, "查看专辑") { onOpenAlbumByTrack(track) }
@@ -1471,6 +1484,9 @@ fun NowPlayingScreen(
         com.helium.musicplayer.ui.components.CoverPickerSheet(
             track = track,
             apiEnabled = metadataEnrichEnabled,
+            albumCount = albumCount,
+            onAlbumCover = onAlbumCover,
+            restoreCover = restoreCover,
             onSearchCovers = onSearchCoverCandidates,
             onSelectCover = { url, src ->
                 onApplyManualCover(track.id, url, src)

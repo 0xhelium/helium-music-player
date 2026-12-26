@@ -2,6 +2,7 @@ package com.helium.musicplayer.player
 
 import android.content.ComponentName
 import android.content.Context
+import kotlinx.coroutines.flow.*
 import android.net.Uri
 import android.os.Looper
 import androidx.annotation.OptIn
@@ -51,7 +52,13 @@ class PlaybackController(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val _state = MutableStateFlow(PlaybackUiState())
-    val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
+    private val displayLyrics = combine(_state.map { it.lyrics }.distinctUntilChanged(),
+        configStore.preferencesFlow.map { it.visuals.script }.distinctUntilChanged()) { raw, mode ->
+        raw to runCatching { com.helium.musicplayer.data.metadata.ChineseDisplay.lyrics(context, raw, mode) }.getOrDefault(raw)
+    }.flowOn(Dispatchers.Default)
+    val state: StateFlow<PlaybackUiState> = combine(_state, displayLyrics) { current, pair ->
+        if (current.lyrics == pair.first) current.copy(lyrics = pair.second) else current
+    }.stateIn(scope, SharingStarted.Eagerly, _state.value)
 
     private var controller: MediaController? = null
     private var connectJob: Job? = null
@@ -72,6 +79,7 @@ class PlaybackController(
     private var lastTransitionedTrack: Track? = null
 
     private var queueGeneration: Long = 0L
+    internal val queueRevision get() = queueGeneration
     private var scrobbledTrackId: String? = null
     private var recordedHistoryTrackId: String? = null
     private var recordedHistoryRowId: Long? = null
@@ -270,6 +278,11 @@ class PlaybackController(
 
     init {
         scope.launch {
+            state.map { it.currentTrack?.id to it.lyrics }.distinctUntilChanged().collect { (id, lyrics) ->
+                if (lyrics != null && id == _state.value.currentTrack?.id) pushVivoLyricsNow(force = true)
+            }
+        }
+        scope.launch {
             equalizerController.state.collect { eqState ->
                 _state.update { it.copy(equalizer = eqState) }
             }
@@ -433,26 +446,26 @@ class PlaybackController(
         else -> audioCacheManager?.isComplete(track) == true
     }
 
-    fun playQueue(tracks: List<Track>, startIndex: Int = 0, privateRoam: Boolean = false) {
+    fun playQueue(tracks: List<Track>, startIndex: Int = 0, privateRoam: Boolean = false, preserveCurrent: Boolean = false) {
         roaming = privateRoam
-        if (!offlineModeEnabled) return startQueue(tracks, startIndex)
+        if (!offlineModeEnabled) return startQueue(tracks, startIndex, preserveCurrent)
         if (tracks.isEmpty()) return
         val generation = ++queueGeneration
         scope.launch {
             val index = startIndex.coerceIn(tracks.indices)
             val hidden = kotlinx.coroutines.withContext(Dispatchers.IO) { HiddenQueue.from(tracks, ::availableOffline) }
             if (generation != queueGeneration) return@launch
-            if (!offlineModeEnabled) startQueue(tracks, index)
+            if (!offlineModeEnabled) startQueue(tracks, index, preserveCurrent)
             else if (hidden.contains(index)) {
                 _state.update { it.copy(errorMessage = "这首歌未完整缓存，请联网后下载") }
             } else {
-                startQueue(hidden.visible(tracks), hidden.visibleIndex(index))
+                startQueue(hidden.visible(tracks), hidden.visibleIndex(index), preserveCurrent)
                 hiddenQueue = hidden
             }
         }
     }
 
-    private fun startQueue(tracks: List<Track>, startIndex: Int) {
+    private fun startQueue(tracks: List<Track>, startIndex: Int, preserveCurrent: Boolean = false) {
         if (tracks.isEmpty()) return
         val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
         flushCurrentTrackListenedDuration()
@@ -477,7 +490,7 @@ class PlaybackController(
         scope.launch {
             val mc = ensureController() ?: return@launch
             if (gen != queueGeneration) return@launch
-            val savedResumeMs = resolveResumePositionMs(targetTrack)
+            val savedResumeMs = if (preserveCurrent && mc.currentMediaItem?.mediaId == targetTrack.id) mc.currentPosition.coerceAtLeast(0L) else resolveResumePositionMs(targetTrack)
             if (gen != queueGeneration) return@launch
             mc.setMediaItems(tracks.map { it.toMediaItem() }, safeIndex, savedResumeMs)
             mc.setPlaybackSpeed(playbackSpeed)
@@ -1816,6 +1829,21 @@ class PlaybackController(
         }
     }
 
+    fun restoreTrackCover(original: Track) {
+        if (_state.value.currentTrack?.id == original.id) coverEnrichJob?.cancel()
+        scope.launch {
+            metadataEnrichmentService?.resetCover(original.id)
+            fun Track.restore() = if (id == original.id) copy(coverArtUrl=original.coverArtUrl,coverArtKey=original.coverArtKey) else this
+            activeQueue = activeQueue.map { it.restore() }
+            _state.update { it.copy(currentTrack=it.currentTrack?.restore(),queue=activeQueue) }
+            if (_state.value.currentTrack?.id == original.id) {
+                HeliumPlaybackService.updateCurrentMediaItemMetadata(original.id) { metadata ->
+                    metadata.buildUpon().setArtworkUri(original.coverArtUrl?.let(Uri::parse)).build()
+                }
+            }
+        }
+    }
+
     fun applyManualCover(trackId: String, coverUrl: String, sourceName: String = "手动替换") {
         if (_state.value.currentTrack?.id == trackId) coverEnrichJob?.cancel()
         scope.launch {
@@ -1972,7 +2000,7 @@ class PlaybackController(
         val track = _state.value.currentTrack ?: return
         val shuffleEnabled = mc.shuffleModeEnabled
         val repeatMode = mc.repeatMode
-        val wholeLrc = VivoOriginOsCard.formatLyricsAsLrc(_state.value.lyrics)
+        val wholeLrc = VivoOriginOsCard.formatLyricsAsLrc(state.value.takeIf { it.currentTrack?.id == track.id }?.lyrics)
         HeliumPlaybackService.updateCurrentMediaItemMetadata(track.id) { existingMeta ->
             val updatedExtras = android.os.Bundle().apply {
                 existingMeta.extras?.let { putAll(it) }
@@ -2002,7 +2030,7 @@ class PlaybackController(
         if (!force && now - lastVivoLyricsPushMs < VivoOriginOsCard.LYRICS_RESEND_INTERVAL_MS - 300L) {
             return
         }
-        val stateVal = _state.value
+        val stateVal = state.value
         val track = stateVal.currentTrack ?: return
         val lrc = VivoOriginOsCard.formatLyricsAsLrc(stateVal.lyrics) ?: return
         lastVivoLyricsPushMs = now

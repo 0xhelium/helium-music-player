@@ -31,6 +31,8 @@ import com.helium.musicplayer.player.PlaybackController
 import com.helium.musicplayer.source.local.LocalMusicSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -432,6 +434,7 @@ class HeliumViewModel(
     }
 
     fun playMix(kind: com.helium.musicplayer.data.MixKind) {
+        cancelMix()
         val lib = _libraryState.value
         val mixTracks = com.helium.musicplayer.data.ListeningStatsEngine.sampleMix(
             kind = kind,
@@ -460,73 +463,77 @@ class HeliumViewModel(
     /**
      * Feature #8: Start an instant mix seeded from a specific track ("以这首开混音").
      */
-    fun startMixFromTrack(seedTrack: Track) {
-        viewModelScope.launch {
-            val prefs = preferences.value
-            val similar = libraryRepository.getSimilarTracks(
-                seedTrack = seedTrack,
-                fallbackPool = _libraryState.value.tracks,
-                excludeIds = setOf(seedTrack.id),
-                count = 25,
-                offlineModeEnabled = prefs.offlineModeEnabled
-            )
-            val queue = (listOf(seedTrack) + similar).distinctBy { it.id }
-            if (queue.isEmpty()) {
-                showBanner("当前曲库暂无相似歌曲可开混音")
-                return@launch
-            }
-            _activeMixKind.value = null
-            playbackController.playQueue(queue, 0)
-            recordRecentSource(
-                sourceKey = "mix_track:${seedTrack.id}",
-                kind = com.helium.musicplayer.core.model.RecentSourceKind.MIX,
-                targetId = seedTrack.id,
-                title = "${seedTrack.title} 混音",
-                subtitle = "${queue.size} 首 · 基于单曲采样",
-                coverArtUrl = seedTrack.coverArtUrl,
-                coverArtKey = seedTrack.coverArtKey?.let { "cover:${seedTrack.sourceId}:$it" }
-            )
-            showBanner("已以「${seedTrack.title}」开启混音 (${queue.size} 首)")
-        }
+    private var mixJob: Job? = null
+    private data class MixCache(val source: String, val pool: List<Track>, val at: Long, val songs: List<Track>)
+    private var lastMix: MixCache? = null
+    private val pendingMix = MutableStateFlow<String?>(null)
+    val mixStatus = pendingMix.asStateFlow()
+
+    fun cancelMix() {
+        mixJob?.cancel()
+        mixJob = null
+        pendingMix.value = null
     }
 
-    /**
-     * Feature #8: Start an instant mix centered around an artist ("开这位歌手的混音").
-     */
+    fun startMixFromTrack(seedTrack: Track) = generateMix(seedTrack, null)
     fun startMixFromArtist(artistName: String) {
-        val cleanName = artistName.trim()
-        if (cleanName.isBlank()) return
+        if (artistName.isNotBlank()) generateMix(null, artistName.trim())
+    }
+
+    private fun generateMix(track: Track?, artist: String?) {
+        if (mixJob?.isActive == true) return
         val pool = _libraryState.value.tracks
-        val artistTracks = pool.filter { it.artist.equals(cleanName, ignoreCase = true) }.shuffled()
-        if (artistTracks.isEmpty()) {
-            showBanner("曲库中暂未找到「$cleanName」的曲目")
-            return
+        val offline = preferences.value.offlineModeEnabled
+        val revision = playbackController.queueRevision
+        val original = playbackState.value.currentTrack?.id
+        val name = artist ?: track?.title ?: return
+        val job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                val seeds = if (track != null) listOf(track) else withContext(Dispatchers.Default) {
+                    pool.filter { it.artist.equals(artist, true) }.shuffled()
+                }
+                val seed = seeds.firstOrNull() ?: return@launch showBanner("当前曲库没有可用的歌手曲目")
+                val exclude = seeds.map { it.id }.toSet()
+                val count = if (artist == null) 25 else 10
+                val local = async(Dispatchers.Default) {
+                    libraryRepository.getSimilarTracks(seed, pool, exclude, count, true)
+                }
+                val cacheKey = if (artist == null) "track:${seed.id}" else "artist:${seed.sourceId}:$artist"
+                val hit = lastMix?.takeIf { !offline && it.source == cacheKey && it.pool === pool &&
+                    android.os.SystemClock.elapsedRealtime() - it.at < 120000L }
+                val remote = if (offline || hit != null) null else viewModelScope.async(Dispatchers.IO) {
+                    libraryRepository.getSimilarTracks(seed, emptyList(), exclude, count, false)
+                }
+                val suggestions = try {
+                    if (remote == null) hit?.songs.orEmpty().shuffled() else kotlinx.coroutines.withTimeoutOrNull(3000) {
+                        runCatching { remote.await() }.getOrNull()
+                    }.orEmpty()
+                } finally { remote?.cancel() }
+                val similar = (suggestions + local.await()).distinctBy { it.id }.take(count)
+                coroutineContext.ensureActive()
+                if (revision != playbackController.queueRevision || original != playbackState.value.currentTrack?.id ||
+                    offline != preferences.value.offlineModeEnabled) return@launch
+                if (hit == null && suggestions.isNotEmpty()) lastMix = MixCache(cacheKey,pool,android.os.SystemClock.elapsedRealtime(),suggestions)
+                val queue = (seeds.take(20) + similar).distinctBy { it.id }
+                if (queue.size < 2) return@launch showBanner("没有找到可搭配的歌曲，已保留当前队列")
+                _activeMixKind.value = null
+                playbackController.playQueue(queue, preserveCurrent = track != null)
+                val id = artist ?: seed.id
+                recordRecentSource(if (artist == null) "mix_track:$id" else "mix_artist:$id",
+                    com.helium.musicplayer.core.model.RecentSourceKind.MIX, id, "$name 混音", "${queue.size} 首",
+                    artist?.let { artistAvatarMap.value[it.lowercase()] } ?: seed.coverArtUrl, seed.coverArtKey?.let { "cover:${seed.sourceId}:$it" })
+                showBanner("已开启「$name」混音 · ${queue.size} 首")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showBanner("生成混音失败，请重试")
+            } finally {
+                if (mixJob === coroutineContext[Job]) pendingMix.value = null
+            }
         }
-        viewModelScope.launch {
-            val prefs = preferences.value
-            val seed = artistTracks.first()
-            val similar = libraryRepository.getSimilarTracks(
-                seedTrack = seed,
-                fallbackPool = pool,
-                excludeIds = artistTracks.map { it.id }.toSet(),
-                count = 10,
-                offlineModeEnabled = prefs.offlineModeEnabled
-            )
-            val mixed = (artistTracks.take(20) + similar.take(10)).distinctBy { it.id }
-            _activeMixKind.value = null
-            playbackController.playQueue(mixed, 0)
-            val avatar = artistAvatarMap.value[cleanName.lowercase()] ?: seed.coverArtUrl
-            recordRecentSource(
-                sourceKey = "mix_artist:${cleanName.lowercase()}",
-                kind = com.helium.musicplayer.core.model.RecentSourceKind.MIX,
-                targetId = cleanName,
-                title = "${cleanName}混音",
-                subtitle = "${mixed.size} 首",
-                coverArtUrl = avatar,
-                coverArtKey = seed.coverArtKey?.let { "cover:${seed.sourceId}:$it" }
-            )
-            showBanner("已开启「${cleanName}混音」(${mixed.size} 首)")
-        }
+        mixJob = job
+        pendingMix.value = name
+        job.start()
     }
 
     fun recordRecentSource(
@@ -1552,11 +1559,13 @@ class HeliumViewModel(
     }
 
     fun playTracks(tracks: List<Track>, startIndex: Int = 0) {
+        cancelMix()
         _activeMixKind.value = null
         playbackController.playQueue(tracks, startIndex)
     }
 
     fun clearActiveMixState() {
+        cancelMix()
         _activeMixKind.value = null
     }
 
@@ -2131,6 +2140,65 @@ class HeliumViewModel(
         playbackController.rematchCurrentTrackMetadata { msg -> showBanner(msg) }
     }
 
+    private val _maintenance = MutableStateFlow("")
+    val maintenance = _maintenance.asStateFlow()
+    private var maintenanceJob: Job? = null
+
+    fun checkMetadata(fill: Boolean) {
+        if (maintenanceJob?.isCompleted == false) return
+        val tracks = libraryState.value.tracks.distinctBy { it.id }
+        val prefs = preferences.value
+        val wifi = com.helium.musicplayer.data.NetworkTransportKind.WIFI
+        fun permitted() = !preferences.value.offlineModeEnabled && networkStatus.value.isOnline &&
+            (!preferences.value.visuals.wifiOnly || networkStatus.value.transport == wifi)
+        if (fill && (!permitted() || !prefs.metadataEnrichEnabled)) {
+            _maintenance.value = "请开启自动补全并检查网络、离线模式和 Wi-Fi 限制"
+            return
+        }
+        _maintenance.value = if (fill) "补全中 · 正在检查" else "扫描中…"
+        maintenanceJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val rows = cacheDao.getAllTrackMetadata().associateBy { it.trackId }
+                var coversMissing = 0
+                var lyricsUnverified = 0
+                var added = 0
+                var failed = 0
+                for ((index, song) in tracks.withIndex()) {
+                    coroutineContext.ensureActive()
+                    val row = rows[song.id]
+                    val cover = song.coverArtUrl.isNullOrBlank() && row?.coverUrl.isNullOrBlank()
+                    val lyrics = row?.lyricsPlain.isNullOrBlank() && row?.lyricsLrc.isNullOrBlank()
+                    if (cover) coversMissing++
+                    if (lyrics) lyricsUnverified++
+                    if (!fill || (!cover && !lyrics)) continue
+                    _maintenance.value = "补全中 · ${index+1}/${tracks.size} · 新增 $added 项"
+                    if (!permitted()) { _maintenance.value = "网络条件变化，已停止 · 新增 $added 项"; return@launch }
+                    try {
+                        if (cover && prefs.enrichCoversEnabled && metadataEnrichmentService.fetchMissingCoverUrl(song,prefs) != null) added++
+                        coroutineContext.ensureActive()
+                        if (lyrics && prefs.enrichLyricsEnabled && permitted()) {
+                            val original = libraryRepository.getLyrics(song)
+                            if (original.isFailure) failed++
+                            else if (original.getOrNull()?.isEmpty != false && permitted() &&
+                                metadataEnrichmentService.fetchMissingLyrics(song,prefs) != null) added++
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) { failed++ }
+                    delay(1200)
+                }
+                coroutineContext.ensureActive()
+                _maintenance.value = if (fill) "处理完成 · 新增 $added 项 · 读取失败 $failed 首" else
+                    "当前 ${tracks.size} 首 · 缺封面 $coversMissing 首 · 未缓存外部歌词 $lyricsUnverified 首"
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { _maintenance.value = "扫描失败，请重试" }
+        }
+    }
+
+    fun stopMaintenance() {
+        maintenanceJob?.cancel()
+        _maintenance.value = "已取消，已补全的资料保留"
+    }
+
     suspend fun searchCoverCandidates(
         title: String,
         artist: String
@@ -2143,6 +2211,15 @@ class HeliumViewModel(
         artist: String
     ): List<com.helium.musicplayer.data.metadata.LyricsCandidate> {
         return metadataEnrichmentService.searchLyricsCandidates(title, artist, preferences.value)
+    }
+
+    fun restoreTrackCover(id: String) {
+        val original = _libraryState.value.tracks.firstOrNull { it.id == id }
+        if (original == null || original.coverArtKey?.startsWith("enriched:") == true) {
+            showBanner("请先在曲库中加载这首歌曲的原始信息")
+            return
+        }
+        playbackController.restoreTrackCover(original)
     }
 
     fun applyManualCover(trackId: String, coverUrl: String, sourceName: String) {

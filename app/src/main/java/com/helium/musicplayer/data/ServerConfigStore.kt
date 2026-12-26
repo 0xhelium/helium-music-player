@@ -28,7 +28,17 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 private val Context.heliumDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "helium_music_settings"
+    name = "helium_music_settings",
+    produceMigrations = {
+        listOf(object : androidx.datastore.core.DataMigration<Preferences> {
+            private val key = stringPreferencesKey("visuals_v12")
+            override suspend fun shouldMigrate(currentData: Preferences) = currentData.asMap().isEmpty()
+            override suspend fun migrate(currentData: Preferences) = currentData.toMutablePreferences().apply {
+                this[key] = """{"seekStyle":0}"""
+            }.toPreferences()
+            override suspend fun cleanUp() = Unit
+        })
+    }
 )
 
 data class LyricAppearance(val size: Int = 18, val gap: Int = 16, val bold: Boolean = true, val preview: Boolean = false)
@@ -182,7 +192,7 @@ class ServerConfigStore(private val context: Context) {
         } ?: CornerStyle.SUBTLE
         val rawOrder = decodeStringList(prefs[Keys.HOME_SECTION_ORDER_JSON])
             .mapNotNull { name -> runCatching { HomeSectionKind.valueOf(name) }.getOrNull() }
-        val homeSectionOrder = (listOf(HomeSectionKind.HERO) + rawOrder + HomeSectionKind.entries).distinct()
+        val homeSectionOrder = (rawOrder + HomeSectionKind.entries).distinct()
         val hiddenHomeSections = decodeStringList(prefs[Keys.HIDDEN_HOME_SECTIONS_JSON])
             .mapNotNull { name -> runCatching { HomeSectionKind.valueOf(name) }.getOrNull() }
             .toSet()
@@ -575,5 +585,8 @@ class ServerConfigStore(private val context: Context) {
 @kotlinx.serialization.Serializable
 data class Visuals(
     val mode: Int = 0, val strength: Int = 2, val gradient: Boolean = true,
-    val fused: Boolean = false, val swipe: Boolean = false
+    val fused: Boolean = false, val swipe: Boolean = false,
+    val seekStyle: Int = -1, val script: Int = 1, val bioSimplified: Boolean = true,
+    val regions: String = "cn,us", val audioDbKey: String = "",
+    val deezerCover: Boolean = false, val extraLyrics: String = "", val coverTemplate: String = "", val wifiOnly: Boolean = true
 )

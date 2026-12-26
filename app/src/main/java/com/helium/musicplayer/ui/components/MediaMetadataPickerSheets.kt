@@ -37,6 +37,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -133,6 +135,9 @@ fun CoverPickerSheet(
     apiEnabled: Boolean,
     onSearchCovers: suspend (title: String, artist: String) -> List<CoverCandidate>,
     onSelectCover: (coverUrl: String, sourceName: String) -> Unit,
+    albumCount: Int = 0,
+    onAlbumCover: (String,String) -> Unit = { _,_ -> },
+    restoreCover: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -149,6 +154,21 @@ fun CoverPickerSheet(
     var isSearching by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf<String?>(null) }
 
+    var preview by remember(track.id) { mutableStateOf<CoverCandidate?>(null) }
+    var filter by remember(candidates) { mutableStateOf<String?>(null) }
+    preview?.let { item ->
+        androidx.compose.material3.AlertDialog(onDismissRequest = { preview = null },
+            title = { Text(item.title) },
+            text = { Column {
+                CoverArt(item.url, item.title, Modifier.fillMaxWidth().aspectRatio(1f))
+                Text(item.subtitle + " · " + item.sourceName)
+                if (albumCount > 1) androidx.compose.material3.TextButton({
+                    onAlbumCover(item.url,item.sourceName); onDismiss()
+                }) { Text("替换同专辑已加载的 $albumCount 首封面") }
+            } },
+            confirmButton = { androidx.compose.material3.TextButton({ onSelectCover(item.url, item.sourceName); onDismiss() }) { Text("仅此歌曲") } },
+            dismissButton = { androidx.compose.material3.TextButton({ preview = null }) { Text("返回") } })
+    }
     val localImageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
@@ -165,8 +185,7 @@ fun CoverPickerSheet(
                 }.getOrNull()
             }
             if (savedPath != null) {
-                onSelectCover(savedPath, "本地图片")
-                onDismiss()
+                preview = CoverCandidate(savedPath,track.title,track.album,"本地图片")
             } else {
                 statusText = "读取本地图片失败，请重试"
             }
@@ -194,7 +213,7 @@ fun CoverPickerSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = SaltTheme.colors.subBackground,
-        shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
+        shape = com.helium.musicplayer.ui.theme.LocalHeliumCorners.current.sheetShape
     ) {
         Column(
             modifier = Modifier
@@ -218,7 +237,9 @@ fun CoverPickerSheet(
                         tint = SaltTheme.colors.highlight,
                         modifier = Modifier.size(20.dp)
                     )
-                    Text("更换专辑封面", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Text("更换封面", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    if (restoreCover != null) Text("恢复原图",Modifier.clickable { restoreCover(); onDismiss() }.padding(6.dp),
+                        color=SaltTheme.colors.highlight,fontSize=12.sp)
                 }
                 Row(
                     modifier = Modifier
@@ -297,6 +318,14 @@ fun CoverPickerSheet(
                     }
 
                     candidates.isNotEmpty() -> {
+                        androidx.compose.foundation.lazy.LazyRow {
+                            val sources = listOf<String?>(null) + candidates.map { it.sourceName }.distinct()
+                            items(sources.size) { i ->
+                                androidx.compose.material3.TextButton({ filter = sources[i] }) {
+                                    Text((if (filter == sources[i]) "✓ " else "") + (sources[i] ?: "全部"))
+                                }
+                            }
+                        }
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(3),
                             modifier = Modifier
@@ -306,15 +335,14 @@ fun CoverPickerSheet(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             contentPadding = PaddingValues(vertical = 4.dp)
                         ) {
-                            items(candidates, key = { it.url }) { item ->
+                            items(candidates.filter { filter == null || filter == it.sourceName }, key = { it.url }) { item ->
                                 Column(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(SaltTheme.colors.background)
                                         .border(Dp.Hairline, SaltTheme.colors.stroke, RoundedCornerShape(6.dp))
                                         .clickable {
-                                            onSelectCover(item.url, item.sourceName)
-                                            onDismiss()
+                                            preview = item
                                         }
                                         .padding(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -347,7 +375,7 @@ fun CoverPickerSheet(
 
                     else -> {
                         Text(
-                            text = statusText ?: "点击搜索从 iTunes / CoverArtArchive 获取候选封面，或右上角直接从相册替换。",
+                            text = statusText ?: "点击搜索从已启用的来源获取候选封面，或右上角直接从相册替换。",
                             color = SaltTheme.colors.subText,
                             fontSize = 12.sp,
                             modifier = Modifier.padding(vertical = 8.dp)
@@ -385,6 +413,25 @@ fun LyricsPickerSheet(
         )
     }
     var candidates by remember(track.id) { mutableStateOf<List<LyricsCandidate>>(emptyList()) }
+    var lyricsPreview by remember(track.id) { mutableStateOf<LyricsCandidate?>(null) }
+    lyricsPreview?.let { item ->
+        val contextForLyrics = androidx.compose.ui.platform.LocalContext.current
+        val mode = com.helium.musicplayer.ui.theme.LocalVisuals.current.script
+        val raw = item.syncedLyrics ?: item.plainLyrics.orEmpty()
+        val display by androidx.compose.runtime.produceState(raw,raw,mode) {
+            value = withContext(Dispatchers.Default) {
+                com.helium.musicplayer.data.metadata.ChineseDisplay.lyrics(contextForLyrics,
+                    com.helium.musicplayer.core.model.Lyrics(plainText = raw),mode)?.plainText ?: raw
+            }
+        }
+        androidx.compose.material3.AlertDialog(onDismissRequest = { lyricsPreview = null },
+            title = { Text(item.title + " · " + item.sourceName) },
+            text = { Text(display, Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) },
+            confirmButton = { androidx.compose.material3.TextButton({
+                onSelectLyrics(item.syncedLyrics,item.plainLyrics,item.sourceName); onDismiss()
+            }) { Text("使用歌词") } },
+            dismissButton = { androidx.compose.material3.TextButton({ lyricsPreview = null }) { Text("返回") } })
+    }
     var isSearching by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf<String?>(null) }
 
@@ -439,7 +486,7 @@ fun LyricsPickerSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = SaltTheme.colors.subBackground,
-        shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
+        shape = com.helium.musicplayer.ui.theme.LocalHeliumCorners.current.sheetShape
     ) {
         Column(
             modifier = Modifier
@@ -555,8 +602,7 @@ fun LyricsPickerSheet(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable {
-                                            onSelectLyrics(item.syncedLyrics, item.plainLyrics, item.sourceName)
-                                            onDismiss()
+                                            lyricsPreview = item
                                         }
                                         .padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalArrangement = Arrangement.spacedBy(3.dp)
