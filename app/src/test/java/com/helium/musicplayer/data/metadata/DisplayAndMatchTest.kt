@@ -8,15 +8,31 @@ import org.junit.Test
 class DisplayAndMatchTest {
     @Test fun bundledDictionariesWorkInBothDirections() {
         for ((prefix,input,expected) in listOf(Triple("TS","音樂與專輯","音乐与专辑"),Triple("ST","音乐与专辑","音樂與專輯"))) {
-            val dict = ChineseDisplay(sequence {
-                for (part in listOf("Characters","Phrases")) {
-                    GZIPInputStream(File("src/main/assets/opencc/$prefix$part.gz").inputStream()).bufferedReader().use {
-                        yieldAll(it.lineSequence())
-                    }
-                }
-            })
+            val mode = if (prefix == "TS") 1 else 2
+            val dict = ChineseDisplay.load(mode) { File("src/main/assets/$it").inputStream() }
             assertEquals("[00:01.50]$expected",dict.convert("[00:01.50]$input"))
         }
+    }
+
+    @Test fun androidMergedAssetsHaveNoGzipSuffix() {
+        for ((mode, input, expected) in listOf(Triple(1,"音樂與專輯","音乐与专辑"), Triple(2,"音乐与专辑","音樂與專輯"))) {
+            val dict = ChineseDisplay.load(mode) { path ->
+                assertFalse(path.endsWith(".gz"))
+                GZIPInputStream(File("src/main/assets/$path.gz").inputStream())
+            }
+            assertEquals(expected, dict.convert(input))
+        }
+    }
+
+    @Test fun missingOrDamagedAssetsPreserveOriginalText() {
+        val text = "[00:01.50]音樂"
+        val missing = ChineseDisplay.load(1) { throw java.io.FileNotFoundException(it) }
+        val broken = ChineseDisplay.load(1) { path ->
+            if (!path.endsWith(".gz")) throw java.io.FileNotFoundException(path)
+            "broken".byteInputStream()
+        }
+        assertEquals(text, missing.convert(text))
+        assertEquals(text, broken.convert(text))
     }
 
     @Test fun manualSearchHonorsOrderAndDoesNotStopAfterEightImages() = kotlinx.coroutines.runBlocking {

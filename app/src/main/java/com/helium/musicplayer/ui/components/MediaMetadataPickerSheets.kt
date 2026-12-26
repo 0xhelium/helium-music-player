@@ -197,8 +197,17 @@ fun CoverPickerSheet(
         scope.launch {
             isSearching = true
             statusText = null
-            candidates = onSearchCovers(titleQuery, artistQuery)
-            isSearching = false
+            candidates = try {
+                onSearchCovers(titleQuery, artistQuery)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                candidates = emptyList()
+                statusText = "封面搜索失败，请检查接口设置或稍后重试"
+                return@launch
+            } finally {
+                isSearching = false
+            }
             if (candidates.isEmpty()) {
                 statusText = "暂未在公开接口搜索到匹配封面，可修改歌名/歌手重试或直接选本地图片"
             }
@@ -470,8 +479,17 @@ fun LyricsPickerSheet(
         scope.launch {
             isSearching = true
             statusText = null
-            candidates = onSearchLyrics(titleQuery, artistQuery)
-            isSearching = false
+            candidates = try {
+                onSearchLyrics(titleQuery, artistQuery)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                candidates = emptyList()
+                statusText = "歌词搜索失败，请检查接口设置或稍后重试"
+                return@launch
+            } finally {
+                isSearching = false
+            }
             if (candidates.isEmpty()) {
                 statusText = "暂未搜索到在线候选歌词，可精简歌名/歌手重试或导入本地 .lrc 文件"
             }
