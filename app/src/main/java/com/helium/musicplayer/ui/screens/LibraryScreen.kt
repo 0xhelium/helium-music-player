@@ -1004,7 +1004,7 @@ private fun ArtistsListContent(
                 val url = artistAvatarMap[artist.name.trim().lowercase()] ?: artist.coverArtUrl
                 LaunchedEffect(artist.id) { if (url.isNullOrBlank()) onEnsureArtistAvatar(artist) }
                 Column(Modifier.clickable { onOpenArtist(artist) }.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    CoverArt(url, artist.name, Modifier.fillMaxWidth().aspectRatio(1f).sharedArtwork("artist:${artist.id}").clip(androidx.compose.foundation.shape.CircleShape))
+                    CoverArt(url, artist.name, Modifier.fillMaxWidth().aspectRatio(1f).clip(androidx.compose.foundation.shape.CircleShape))
                     Text(artist.name, Modifier.padding(top = 7.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
                 }
             }
@@ -1040,7 +1040,7 @@ private fun ArtistsListContent(
                                 cacheKey = "artist_avatar:$artistKey:$avatarUrl",
                                 contentDescription = artist.name,
                                 cornerRadius = 22.dp,
-                                modifier = Modifier.size(44.dp).sharedArtwork("artist:${artist.id}")
+                                modifier = Modifier.size(44.dp)
                             )
                         } else {
                             Box(

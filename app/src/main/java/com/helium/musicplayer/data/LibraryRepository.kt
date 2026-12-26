@@ -183,14 +183,14 @@ class LibraryRepository(
                     cacheDao?.getAlbums(listOf(source.sourceId))
                         .orEmpty()
                         .map { it.toDomain() }
-                }
+                }.distinctBy { it.id }
                 val artists = if (artistsRes.isSuccess) {
                     artistsRes.getOrDefault(emptyList())
                 } else {
                     cacheDao?.getArtists(listOf(source.sourceId))
                         .orEmpty()
                         .map { it.toDomain() }
-                }
+                }.distinctBy { it.id }
                 val playlists = if (playlistsRes.isSuccess) {
                     playlistsRes.getOrDefault(emptyList())
                 } else {

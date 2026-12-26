@@ -58,6 +58,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -347,29 +348,32 @@ fun ArtistDetailScreen(
     val prefs = remember { context.getSharedPreferences("artist_portraits", 0) }
     val photoKey = state.artist?.id.orEmpty()
     var portrait by remember(photoKey) { mutableStateOf(prefs.getString(photoKey, null)) }
-    var focus by remember(photoKey) { androidx.compose.runtime.mutableIntStateOf(prefs.getInt("focus:$photoKey", 1)) }
+    var focus by remember(photoKey) { androidx.compose.runtime.mutableIntStateOf(prefs.getInt("focus:$photoKey", 1).coerceIn(0, 2)) }
     var pickingPhoto by remember { mutableStateOf(false) }
     var photoPreview by remember { mutableStateOf(false) }
     val defaultScript = if (com.helium.musicplayer.ui.theme.LocalVisuals.current.bioSimplified) 1 else 0
     var showAvatarPicker by remember { mutableStateOf(false) }
     var showBio by remember { mutableStateOf(false) }
-    var script by androidx.compose.runtime.saveable.rememberSaveable(defaultScript) { androidx.compose.runtime.mutableIntStateOf(defaultScript) }
+    var script by remember(defaultScript) { androidx.compose.runtime.mutableIntStateOf(defaultScript) }
     val rawBio = state.enrichment?.bio.orEmpty()
     val bio by androidx.compose.runtime.produceState(rawBio, rawBio, script) {
         value = if (script == 0 || rawBio.isBlank()) rawBio else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            com.helium.musicplayer.data.metadata.ChineseDisplay.table(context, script).convert(rawBio)
+            runCatching {
+                com.helium.musicplayer.data.metadata.ChineseDisplay.table(context, script).convert(rawBio)
+            }.getOrDefault(rawBio)
         }
     }
     var menu by remember { mutableStateOf(false) }
     val songList = androidx.compose.runtime.key(state.artist?.id, state.selectedAlbum?.id) { rememberLazyListState() }
     var offset by remember(photoKey) { androidx.compose.runtime.mutableFloatStateOf(0f) }
-    var extent by remember(photoKey) { androidx.compose.runtime.mutableFloatStateOf(1f) }
-    val collapsed by remember(photoKey) { derivedStateOf { offset >= extent - .5f } }
+    var extent by remember(photoKey) { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val collapsed by remember(photoKey) { derivedStateOf { extent > 0f && offset >= extent - .5f } }
     val scroll = remember(photoKey) {
         object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
             fun shift(dy: Float): androidx.compose.ui.geometry.Offset {
+                val limit = extent.coerceAtLeast(0f)
                 val before = offset
-                offset = (before - dy).coerceIn(0f, extent)
+                offset = (before - dy).coerceIn(0f, limit)
                 return androidx.compose.ui.geometry.Offset(0f, before - offset)
             }
             override fun onPreScroll(available: androidx.compose.ui.geometry.Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource) =
@@ -389,12 +393,11 @@ fun ArtistDetailScreen(
                 fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
         }
         Column(Modifier.fillMaxSize().nestedScroll(scroll)) {
+        val artist = state.artist
         if (state.isLoading) {
+            Spacer(Modifier.statusBarsPadding().height(48.dp))
             com.helium.musicplayer.ui.components.TrackListSkeleton(count = 8)
-            return
-        }
-
-        val artist = state.artist ?: return
+        } else if (artist != null) {
         val selected = state.selectedAlbum
         val allSongs = remember(artist, libraryTracks) { artistSongs(artist, null, libraryTracks, emptyList()) }
         val songs = remember(artist, selected, state.albumTracks, libraryTracks) {
@@ -419,9 +422,9 @@ fun ArtistDetailScreen(
         )
         Box(Modifier.fillMaxWidth().clipToBounds().layout { measurable, constraints ->
             val p = measurable.measure(constraints.copy(minHeight = 0))
-            extent = (p.height - headerMin).coerceAtLeast(0).toFloat()
-            val top = offset.toInt().coerceIn(0, extent.toInt())
-            layout(p.width, p.height - top) { p.placeRelative(0, -top) }
+            val maxCollapse = (p.height - headerMin).coerceAtLeast(0)
+            val top = offset.toInt().coerceIn(0, maxCollapse)
+            layout(p.width, (p.height - top).coerceAtLeast(0)) { p.placeRelative(0, -top) }
         }) {
                 val enrichment = state.enrichment
                 val isManualOverride = enrichment?.sourceName == com.helium.musicplayer.data.metadata.MetadataEnrichmentService.MANUAL_SOURCE_NAME
@@ -439,11 +442,18 @@ fun ArtistDetailScreen(
                 if (photoPreview) androidx.compose.ui.window.Dialog({ photoPreview = false }) {
                     CoverArt(picture, artist.name, Modifier.fillMaxWidth().aspectRatio(1f).clickable { photoPreview = false }, cornerRadius = 0.dp, scale = androidx.compose.ui.layout.ContentScale.Fit)
                 }
-                Column {
+                Column(Modifier.onSizeChanged { size ->
+                    val nextExtent = (size.height - headerMin).coerceAtLeast(0).toFloat()
+                    if (extent != nextExtent) {
+                        extent = nextExtent
+                        if (offset > nextExtent) offset = nextExtent
+                    }
+                }) {
+                    val safeFocus = focus.coerceIn(0, 2)
                     Box(Modifier.fillMaxWidth().height((screenHeight * .29f).coerceIn(100f,310f).dp)) {
-                        CoverArt(picture,artist.name,Modifier.fillMaxSize().sharedArtwork("artist:${artist.id}")
+                        CoverArt(picture,artist.name,Modifier.fillMaxSize()
                             .clickable { photoPreview = true },cornerRadius = 0.dp,
-                            imageAlignment = listOf(Alignment.TopCenter,Alignment.Center,Alignment.BottomCenter)[focus])
+                            imageAlignment = listOf(Alignment.TopCenter,Alignment.Center,Alignment.BottomCenter)[safeFocus])
                         Box(Modifier.matchParentSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(
                             listOf(Color.Black.copy(alpha=.22f), Color.Transparent, Color.Black.copy(alpha=.82f)))))
                         Column(Modifier.align(Alignment.BottomStart).padding(16.dp)) {
@@ -455,8 +465,8 @@ fun ArtistDetailScreen(
                             androidx.compose.material3.DropdownMenu(menu, { menu = false }, containerColor = SaltTheme.colors.subBackground) {
                                 androidx.compose.material3.DropdownMenuItem({ Text("更换头像") }, { menu = false; pickingPhoto = false; showAvatarPicker = true })
                                 androidx.compose.material3.DropdownMenuItem({ Text("更换写真") }, { menu = false; pickingPhoto = true; showAvatarPicker = true })
-                                androidx.compose.material3.DropdownMenuItem({ Text("写真位置 · " + listOf("靠上","居中","靠下")[focus]) }, {
-                                    focus = (focus+1)%3
+                                androidx.compose.material3.DropdownMenuItem({ Text("写真位置 · " + listOf("靠上","居中","靠下")[safeFocus]) }, {
+                                    focus = (safeFocus+1)%3
                                     prefs.edit().putInt("focus:$photoKey",focus).apply()
                                 })
                                 if (portrait != null) androidx.compose.material3.DropdownMenuItem({ Text("恢复默认写真") }, {
@@ -490,11 +500,14 @@ fun ArtistDetailScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(0.32f)) {
                 var newest by remember(artist.id) { mutableStateOf<Boolean?>(null) }
-                val albums = remember(state.albums, newest) { when(newest) {
-                    true -> state.albums.sortedByDescending { it.year }
-                    false -> state.albums.sortedBy { it.year ?: Int.MAX_VALUE }
-                    null -> state.albums.sortedBy { it.title.lowercase() }
-                } }
+                val albums = remember(state.albums, newest) {
+                    val unique = state.albums.distinctBy { it.id }
+                    when(newest) {
+                        true -> unique.sortedByDescending { it.year }
+                        false -> unique.sortedBy { it.year ?: Int.MAX_VALUE }
+                        null -> unique.sortedBy { it.title.lowercase() }
+                    }
+                }
                 Text("专辑 ${albums.size} " + when(newest) { null -> "⇅"; true -> "↓"; false -> "↑" }, fontWeight = FontWeight.Bold,
                     modifier = Modifier.clickable { newest = when (newest) { null -> true; true -> false; false -> null } }.padding(vertical = 12.dp))
                 LazyColumn(contentPadding = PaddingValues(bottom = com.helium.musicplayer.ui.LocalPlayerInset.current),
@@ -557,6 +570,7 @@ fun ArtistDetailScreen(
                     }
                 }
             }
+        }
         }
         }
     }
@@ -1097,7 +1111,7 @@ internal fun artistSongs(artist: Artist, album: Album?, library: List<Track>, fe
     if (album == null) return sourceSongs.filter { song ->
         if (!song.artistId.isNullOrBlank() && artist.remoteId != artist.name) song.artistId == artist.remoteId
         else song.artist.trim().equals(artist.name.trim(), ignoreCase = true)
-    }
+    }.distinctBy { it.id }
     if (fetched.isNotEmpty()) {
         val current = sourceSongs.associateBy { it.id }
         return fetched.distinctBy { it.id }.map { song -> current[song.id] ?: song }
@@ -1105,7 +1119,7 @@ internal fun artistSongs(artist: Artist, album: Album?, library: List<Track>, fe
     return sourceSongs.filter { song ->
         if (!song.albumId.isNullOrBlank()) song.albumId == album.remoteId
         else song.album.equals(album.title, true) && song.artist.equals(artist.name, true)
-    }.sortedWith(compareBy({ it.discNumber ?: 1 }, { it.trackNumber ?: Int.MAX_VALUE }))
+    }.distinctBy { it.id }.sortedWith(compareBy({ it.discNumber ?: 1 }, { it.trackNumber ?: Int.MAX_VALUE }))
 }
 
 @OptIn(com.moriafly.salt.ui.UnstableSaltUiApi::class)
