@@ -407,7 +407,7 @@ fun TrackRow(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = track.title,
+                    text = track.displayTitle,
                     fontSize = if (compact) 14.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
                     color = if (isCurrent) SaltTheme.colors.highlight else SaltTheme.colors.text,
                     fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
@@ -536,7 +536,55 @@ fun TrackRow(
 }
 
 @Composable
+internal fun rememberPlaybackAccent(track: Track?): Color {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    // Extract cover accent color for ADAPTIVE_GLOW & FROSTED_GLASS ambient tint
+    val coverCacheKey = track?.coverArtKey?.let { "cover:${track.sourceId}:$it" }
+    var extractedAccent by remember { mutableStateOf<Color?>(null) }
+    LaunchedEffect(track?.coverArtUrl, coverCacheKey) {
+        val url = track?.coverArtUrl
+        if (url.isNullOrBlank()) {
+            extractedAccent = null
+            return@LaunchedEffect
+        }
+        extractedAccent = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val req = coil.request.ImageRequest.Builder(context)
+                    .data(url)
+                    .apply {
+                        if (!coverCacheKey.isNullOrBlank()) {
+                            memoryCacheKey(coverCacheKey)
+                            diskCacheKey(coverCacheKey)
+                        }
+                    }
+                    .size(96)
+                    .allowHardware(false)
+                    .build()
+                val res = coil.Coil.imageLoader(context).execute(req)
+                val bmp = ((res as? coil.request.SuccessResult)?.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                    ?: return@runCatching null
+                val palette = androidx.palette.graphics.Palette.from(bmp).generate()
+                val c = palette.getVibrantColor(
+                    palette.getMutedColor(palette.getDominantColor(0))
+                )
+                if (c == 0) null else Color(c)
+            }.getOrNull()
+        }
+    }
+
+    return extractedAccent ?: SaltTheme.colors.highlight
+}
+
+private val creditLine = Regex(
+    """^\s*(?:(?:作词|作曲|编曲|制作人|词曲|作词人|作曲人|混音|录音|母带|监制|出品人|演唱|词|曲|lyrics by|music by|composed by|produced by|arranged by)\s*[:：].*|(?:作词|作曲|编曲|制作人|lyrics by|music by|composed by|produced by|arranged by)\s+.+)$""",
+    RegexOption.IGNORE_CASE
+)
+
+internal fun miniLyric(text: String?) = text?.trim()?.takeUnless { it.isBlank() || creditLine.matches(it) }
+
+@Composable
 fun MiniPlayerBar(
+    accent: Color,
     onDragProgress: (Float) -> Unit = {},
     playbackState: PlaybackUiState,
     style: com.helium.musicplayer.core.model.MiniPlayerStyle = com.helium.musicplayer.core.model.MiniPlayerStyle.FROSTED_GLASS,
@@ -549,7 +597,9 @@ fun MiniPlayerBar(
     modifier: Modifier = Modifier
 ) {
     val track = playbackState.currentTrack ?: return
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val animatedGlowAccent by androidx.compose.animation.animateColorAsState(
+        accent, tween(450), label = "miniBarGlowAccent"
+    )
     val isDark = SaltTheme.configs.isDarkTheme
     val progress = if (playbackState.durationMs > 0L) {
         (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
@@ -581,54 +631,8 @@ fun MiniPlayerBar(
         val lines = playbackState.lyrics?.syncedLines
         if (lines.isNullOrEmpty()) return@remember null
         val adjustedPos = playbackState.positionMs + playbackState.lyricOffsetMs
-        lines.lastOrNull { it.timestampMs <= adjustedPos + 150L }?.text?.takeIf { it.isNotBlank() }
+        miniLyric(lines.lastOrNull { it.timestampMs <= adjustedPos + 150L }?.text)
     }
-
-    // Extract cover accent color for ADAPTIVE_GLOW & FROSTED_GLASS ambient tint
-    val coverCacheKey = track.coverArtKey?.let { "cover:${track.sourceId}:$it" }
-    var extractedAccent by remember { mutableStateOf<Color?>(null) }
-    LaunchedEffect(track.id, coverCacheKey, style) {
-        if (
-            style != com.helium.musicplayer.core.model.MiniPlayerStyle.ADAPTIVE_GLOW &&
-            style != com.helium.musicplayer.core.model.MiniPlayerStyle.FROSTED_GLASS
-        ) {
-            return@LaunchedEffect
-        }
-        val url = track.coverArtUrl
-        if (url.isNullOrBlank()) {
-            extractedAccent = null
-            return@LaunchedEffect
-        }
-        extractedAccent = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching {
-                val req = coil.request.ImageRequest.Builder(context)
-                    .data(url)
-                    .apply {
-                        if (!coverCacheKey.isNullOrBlank()) {
-                            memoryCacheKey(coverCacheKey)
-                            diskCacheKey(coverCacheKey)
-                        }
-                    }
-                    .size(96)
-                    .allowHardware(false)
-                    .build()
-                val res = coil.Coil.imageLoader(context).execute(req)
-                val bmp = ((res as? coil.request.SuccessResult)?.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
-                    ?: return@runCatching null
-                val palette = androidx.palette.graphics.Palette.from(bmp).generate()
-                val c = palette.getVibrantColor(
-                    palette.getMutedColor(palette.getDominantColor(0))
-                )
-                if (c == 0) null else Color(c)
-            }.getOrNull()
-        }
-    }
-
-    val animatedGlowAccent by androidx.compose.animation.animateColorAsState(
-        targetValue = extractedAccent ?: SaltTheme.colors.highlight,
-        animationSpec = tween(500),
-        label = "miniBarGlowAccent"
-    )
 
     val useDarkGlowSurface = style == com.helium.musicplayer.core.model.MiniPlayerStyle.ADAPTIVE_GLOW
     val titleColor = if (useDarkGlowSurface) Color.White else SaltTheme.colors.text
@@ -700,8 +704,8 @@ fun MiniPlayerBar(
     val containerShadow = when (style) {
         com.helium.musicplayer.core.model.MiniPlayerStyle.CLASSIC_SOLID -> 6.dp
         com.helium.musicplayer.core.model.MiniPlayerStyle.TRANSLUCENT -> 8.dp
-        com.helium.musicplayer.core.model.MiniPlayerStyle.FROSTED_GLASS -> 12.dp
-        com.helium.musicplayer.core.model.MiniPlayerStyle.ADAPTIVE_GLOW -> 14.dp
+        com.helium.musicplayer.core.model.MiniPlayerStyle.FROSTED_GLASS -> 7.dp
+        com.helium.musicplayer.core.model.MiniPlayerStyle.ADAPTIVE_GLOW -> 8.dp
     }
 
     LaunchedEffect(track.id) {
@@ -765,6 +769,10 @@ fun MiniPlayerBar(
             )
         }
 
+        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = corners.medium)
+            .height(2.dp).background(ringTrackColor)) {
+            Box(Modifier.fillMaxWidth(progress).height(2.dp).background(ringProgressColor))
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -851,19 +859,19 @@ fun MiniPlayerBar(
                             url = displayTrack.coverArtUrl,
                             cacheKey = displayTrack.coverArtKey?.let { "cover:${displayTrack.sourceId}:$it" },
                             contentDescription = displayTrack.title,
-                            cornerRadius = 6.dp,
+                            cornerRadius = corners.small,
                             modifier = Modifier.size(44.dp)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = displayTrack.title,
+                                text = displayTrack.displayTitle,
                                 color = titleColor,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            val fallbackSub = "${displayTrack.artist} · ${displayTrack.album}"
+                            val fallbackSub = listOf(displayTrack.artist, displayTrack.album).filter { it.isNotBlank() }.joinToString(" · ")
                             val subtitleText = if (displayTrack.id == track.id && !activeMiniLyric.isNullOrBlank()) {
                                 activeMiniLyric
                             } else {

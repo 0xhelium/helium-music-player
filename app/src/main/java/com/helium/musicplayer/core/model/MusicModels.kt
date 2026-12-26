@@ -47,8 +47,8 @@ enum class HomeSectionKind(val label: String, val subtitle: String) {
     HERO("欢迎与曲库概览", "固定在顶部，与正在播放左右滑动切换"),
     RECENT("最近播放", "快速回到最近听过的来源与单曲"),
     MIXES("混音", "AI 歌单与常听/最爱/最近/随机混音"),
+    NEW_ARRIVALS("最近添加", "近期入库与最新收藏横向画廊"),
     REDISCOVERY("拾遗", "从曲库和 60 天播放记录中挖掘遗珠"),
-    NEW_ARRIVALS("新到的", "近期入库与最新收藏横向画廊"),
     STATS("听歌统计", "听歌曲线、习惯画像与周报、月报、年报")
 }
 
@@ -172,6 +172,15 @@ data class Track(
     val lastPlayedMs: Long? = null,
     val createdMs: Long? = null
 ) {
+    val displayTitle: String
+        get() {
+            val prefix = artist.trim()
+            if (prefix.isEmpty() || !title.startsWith(prefix, ignoreCase = true)) return title
+            val rest = title.drop(prefix.length)
+            val separator = listOf(" - ", " – ", " — ", " － ").firstOrNull { rest.startsWith(it) }
+            return separator?.let { rest.removePrefix(it).trim().ifBlank { title } } ?: title
+        }
+
     fun withCover(url: String): Track {
         val key = "enriched:$id:${url.hashCode()}"
         return if (coverArtUrl == url && coverArtKey == key) this else copy(coverArtUrl = url, coverArtKey = key)

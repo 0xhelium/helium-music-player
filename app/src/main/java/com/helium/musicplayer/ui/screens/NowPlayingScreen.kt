@@ -144,6 +144,8 @@ import kotlinx.coroutines.withContext
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NowPlayingScreen(
+    openQueue: Boolean = false,
+    onQueueOpened: () -> Unit = {},
     playbackState: PlaybackUiState,
     dynamicBackgroundEnabled: Boolean,
     coverStyle: PlayerCoverStyle = PlayerCoverStyle.CLASSIC,
@@ -209,6 +211,12 @@ fun NowPlayingScreen(
     val coroutineScope = rememberCoroutineScope()
     val showLyrics = pagerState.currentPage == 1
     var showQueueSheet by remember { mutableStateOf(false) }
+    LaunchedEffect(openQueue) {
+        if (openQueue) {
+            showQueueSheet = true
+            onQueueOpened()
+        }
+    }
     var showMoreSheet by remember { mutableStateOf(false) }
     var showSleepSheet by remember { mutableStateOf(false) }
     var showEqSheet by remember { mutableStateOf(false) }
@@ -478,7 +486,7 @@ fun NowPlayingScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = track.title,
+                            text = track.displayTitle,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -878,7 +886,7 @@ fun NowPlayingScreen(
                 ) { metaTrack ->
                     Column {
                         Text(
-                            text = metaTrack.title,
+                            text = metaTrack.displayTitle,
                             color = fgPrimary,
                             fontSize = if (compact) 18.sp else 22.sp,
                             fontWeight = FontWeight.Bold,
@@ -1618,7 +1626,7 @@ fun NowPlayingScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
-                                        text = qTrack.title,
+                                        text = qTrack.displayTitle,
                                         color = if (isCur) SaltTheme.colors.highlight else SaltTheme.colors.text,
                                         fontWeight = if (isCur) FontWeight.Bold else FontWeight.Normal,
                                         maxLines = 1,

@@ -117,6 +117,7 @@ private sealed interface SubRoute {
     data object Settings : SubRoute
     data object OfflineCenter : SubRoute
     data object RecentPlays : SubRoute
+    data object Stats : SubRoute
     class Bucket(val kind: Rediscovery, val songs: List<com.helium.musicplayer.core.model.Track>) : SubRoute
     data class AlbumDetail(val album: com.helium.musicplayer.core.model.Album) : SubRoute
     data class ArtistDetail(val artist: com.helium.musicplayer.core.model.Artist) : SubRoute
@@ -162,6 +163,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
     var locateRequest by remember { mutableStateOf(0) }
     var showTools by remember { mutableStateOf(false) }
     var openingDrag by remember { mutableFloatStateOf(0f) }
+    var requestQueue by remember { mutableStateOf(false) }
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     var dismissedNowPlayingByGesture by remember { mutableStateOf(false) }
     var nowPlayingDismissFraction by remember { mutableFloatStateOf(0f) }
@@ -316,6 +318,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
         colorTheme = preferences.colorTheme,
         cornerStyle = preferences.cornerStyle
     ) {
+        val playbackAccent = com.helium.musicplayer.ui.components.rememberPlaybackAccent(playbackState.currentTrack)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -426,6 +429,16 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     }
                                 )
 
+                                SubRoute.Stats -> com.helium.musicplayer.ui.screens.ListeningStatsScreen(
+                                    dashboard = homeDashboardState,
+                                    aiInsightState = aiInsightState,
+                                    hasDeepSeekConfigured = preferences.hasDeepSeekConfigured,
+                                    onSelectWindow = { viewModel.setStatsWindowDays(it) },
+                                    onGenerateAiInsight = { viewModel.generateAiListeningInsight() },
+                                    onOpenMonthlyReport = { showMonthlyReport = true },
+                                    onOpenSettings = { pushRoute(SubRoute.Settings) },
+                                    onBack = { popRoute() }
+                                )
                                 SubRoute.RecentPlays -> RecentPlaysScreen(
                                     recentSources = recentPlaySources,
                                     playHistory = recentPlayHistory,
@@ -652,18 +665,22 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                             ) { page ->
                                 when (MainTab.entries[page]) {
                                     MainTab.HOME -> HomeScreen(
-                                        resumeTrack = playbackState.currentTrack,
-                                        onResumeTrack = {
-                                            if (!playbackState.isPlaying) viewModel.playbackController.togglePlayPause()
-                                            dismissedNowPlayingByGesture = false
-                                            showNowPlaying = true
+                                        playerCard = {
+                                            com.helium.musicplayer.ui.screens.HomePlayerCard(
+                                                state = playbackState, accent = playbackAccent,
+                                                open = { dismissedNowPlayingByGesture = false; showNowPlaying = true },
+                                                favorite = { playbackState.currentTrack?.let { viewModel.toggleStarred(it) } },
+                                                previous = { viewModel.playbackController.skipPrevious() },
+                                                toggle = { viewModel.playbackController.togglePlayPause() },
+                                                next = { viewModel.playbackController.skipNext() },
+                                                queue = { requestQueue = true; dismissedNowPlayingByGesture = false; showNowPlaying = true }
+                                            )
                                         },
                                         listState = homeListState,
                                         onBucket = { kind, songs -> pushRoute(SubRoute.Bucket(kind, songs)) },
                                         preferences = preferences,
                                         libraryState = libraryState,
                                         dashboardState = homeDashboardState,
-                                        aiInsightState = aiInsightState,
                                         serverHealthMap = serverHealthMap,
                                         isNetworkOnline = networkStatus.isOnline,
                                         activeMixKind = activeMixKind,
@@ -688,8 +705,6 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                             viewModel.recordFavoritesPlayed(count, coverUrl)
                                         },
                                         onOpenAiPlaylist = { showAiPlaylistSheet = true },
-                                        onGenerateAiInsight = { viewModel.generateAiListeningInsight() },
-                                        onOpenMonthlyReport = { showMonthlyReport = true },
                                         onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
                                         onOpenAlbum = { album ->
                                             viewModel.openAlbum(album)
@@ -703,7 +718,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                             viewModel.openPlaylist(playlist)
                                             pushRoute(SubRoute.PlaylistDetail(playlist))
                                         },
-                                        onSelectStatsWindow = { viewModel.setStatsWindowDays(it) }
+                                        onOpenStats = { pushRoute(SubRoute.Stats) }
                                     )
 
                                     MainTab.LIBRARY -> LibraryScreen(
@@ -862,6 +877,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                             ) + fadeOut(tween(140))
                         ) {
                             MiniPlayerBar(
+                                accent = playbackAccent,
                                 onDragProgress = { openingDrag = if (reducedMotion) 0f else it },
                                 playbackState = playbackState,
                                 style = preferences.miniPlayerStyle,
@@ -920,9 +936,10 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                             modifier = Modifier
                                 .offset { IntOffset((pagerPosition * stepPx).roundToInt(), 0) }
                                 .width(tabWidth)
-                                .height(38.dp)
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                                .height(40.dp)
                                 .clip(tabShape)
-                                .background(SaltTheme.colors.highlight)
+                                .background(SaltTheme.colors.highlight.copy(alpha = 0.14f))
                         )
 
                         Row(
@@ -932,14 +949,14 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                             MainTab.entries.forEachIndexed { idx, tab ->
                                 val selected = mainPagerState.currentPage == idx
                                 val tabFg by animateColorAsState(
-                                    targetValue = if (selected) SaltTheme.colors.onHighlight else SaltTheme.colors.subText,
+                                    targetValue = if (selected) SaltTheme.colors.highlight else SaltTheme.colors.subText,
                                     animationSpec = tween(160),
                                     label = "dockTabFg"
                                 )
                                 Row(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(38.dp)
+                                        .height(48.dp)
                                         .clip(tabShape)
                                         .clickable { navigateToMainTab(tab) },
                                     horizontalArrangement = Arrangement.Center,
@@ -983,6 +1000,8 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                     alpha = (fraction * 6).coerceIn(0f, 1f)
                 }) {
                 NowPlayingScreen(
+                    openQueue = requestQueue,
+                    onQueueOpened = { requestQueue = false },
                     playbackState = playbackState,
                     dynamicBackgroundEnabled = preferences.dynamicPlayerBackground,
                     coverStyle = preferences.playerCoverStyle,

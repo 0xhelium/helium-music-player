@@ -37,7 +37,7 @@ enum class Rediscovery(
         Color(0xFFAA8120), SmartRediscoveryBuckets::nostalgicOldies),
     FREQUENT("frequent", "常听但没收藏", "累计至少 5 次，近期听过", Icons.Rounded.Favorite,
         Color(0xFF896254), SmartRediscoveryBuckets::frequentUnstarred),
-    MISSED("missed", "专辑里漏听的歌", "听过这张专辑，还有几首没放过", Icons.Rounded.Album,
+    MISSED("missed", "专辑遗珠", "听过这张专辑，还有几首没放过", Icons.Rounded.Album,
         Color(0xFF566FA7), SmartRediscoveryBuckets::missedAlbums)
 }
 

@@ -52,7 +52,7 @@ sealed interface RecentShortcut {
     ) : RecentShortcut {
         override val key: String = "ar_${artist.id}"
         override val title: String = artist.name
-        override val subtitle: String = "歌手 · ${if (songCountHint > 0) "$songCountHint 首" else "${artist.albumCount} 张专辑"}"
+        override val subtitle: String = if (songCountHint > 0) "最近播放 $songCountHint 次" else "歌手 · ${artist.albumCount} 张专辑"
         override val coverArtUrl: String? = artist.coverArtUrl
         override val coverArtKey: String? = artist.coverArtKey?.let { "cover:${artist.sourceId}:$it" }
     }

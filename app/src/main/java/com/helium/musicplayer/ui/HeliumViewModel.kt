@@ -226,6 +226,7 @@ class HeliumViewModel(
                 buckets = buckets,
                 stats = stats,
                 recentShortcuts = recentShortcuts,
+                arrivals = com.helium.musicplayer.data.groupArrivals(lib.tracks, lib.albums),
                 statsWindowDays = windowDays
             )
         }.flowOn(Dispatchers.Default).stateIn(
