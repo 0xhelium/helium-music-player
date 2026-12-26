@@ -85,24 +85,40 @@ import com.moriafly.salt.ui.Text
 import com.moriafly.salt.ui.UnstableSaltUiApi
 import kotlinx.coroutines.launch
 
+@Composable
+private fun LibraryMenu(label: String, options: List<String>, select: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Text(label, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            color = SaltTheme.colors.highlight, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.clickable { open = true }.padding(horizontal = 8.dp, vertical = 12.dp))
+        androidx.compose.material3.DropdownMenu(open, { open = false }, containerColor = SaltTheme.colors.subBackground) {
+            options.forEachIndexed { i, text ->
+                androidx.compose.material3.DropdownMenuItem({ Text(text) }, { open = false; select(i) })
+            }
+        }
+    }
+}
+
 private enum class TrackSortOption(val label: String) {
     DEFAULT("默认"),
     RECENT_ADDED("最近添加"),
     MOST_PLAYED("播放最多"),
     TITLE("按标题"),
-    ARTIST("按歌手")
+    ARTIST("按歌手"), YEAR("发行年份")
 }
 
 private enum class TrackFilterOption(val label: String) {
     ALL("全部"),
     LOSSLESS("无损"),
-    OFFLINE("已离线")
+    OFFLINE("已离线"), CACHED("已缓存"), STARRED("已收藏"), FORMAT("格式")
 }
 
-@OptIn(UnstableSaltUiApi::class)
+@OptIn(UnstableSaltUiApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     locateRequest: Int,
+    onVisibleSong: (Boolean) -> Unit,
     preferences: AppPreferences,
     libraryState: LibraryUiState,
     artistAvatarMap: Map<String, String> = emptyMap(),
@@ -142,256 +158,201 @@ fun LibraryScreen(
     onAddServer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(SaltTheme.colors.background)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Helium Music",
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                val remoteCount = preferences.servers.count { it.enabled }
-                Text(
-                    text = buildString {
-                        if (preferences.localEnabled) append("本地音乐")
-                        if (preferences.localEnabled && remoteCount > 0) append(" · ")
-                        if (remoteCount > 0) append("$remoteCount 个远程音乐源")
-                        if (!preferences.localEnabled && remoteCount == 0) append("尚未启用音乐源")
-                    },
-                    color = SaltTheme.colors.subText,
-                    style = SaltTheme.textStyles.sub
-                )
-            }
-            IconButton(onClick = onOpenSearch) {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = "搜索",
-                    tint = SaltTheme.colors.text
-                )
-            }
-            IconButton(onClick = onAddServer) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = "添加远程服务器",
-                    tint = SaltTheme.colors.text
-                )
-            }
-            IconButton(onClick = onRefresh) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "刷新曲库",
-                    tint = SaltTheme.colors.text
-                )
-            }
-        }
-
-        // Source switcher pills
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            item {
-                FilterPill(
-                    label = "全部来源",
-                    selected = preferences.selectedSourceFilter == AppPreferences.SOURCE_FILTER_ALL,
-                    onClick = { onSelectSourceFilter(AppPreferences.SOURCE_FILTER_ALL) }
-                )
-            }
-            if (preferences.localEnabled) {
-                item {
-                    FilterPill(
-                        label = "本地音乐",
-                        selected = preferences.selectedSourceFilter == LocalMusicSource.SOURCE_ID,
-                        onClick = { onSelectSourceFilter(LocalMusicSource.SOURCE_ID) }
-                    )
+    var compactHeader by remember(libraryState.selectedTab, preferences.selectedSourceFilter) { mutableStateOf(false) }
+    val sources = buildList {
+        add(AppPreferences.SOURCE_FILTER_ALL to "全部来源")
+        if (preferences.localEnabled) add(LocalMusicSource.SOURCE_ID to "本地音乐")
+        preferences.servers.filter { it.enabled }.forEach { add(it.id to it.name.ifBlank { it.type.displayLabel }) }
+    }
+    androidx.compose.material3.pulltorefresh.PullToRefreshBox(libraryState.isLoading, onRefresh, modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().background(SaltTheme.colors.background)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.animation.AnimatedVisibility(!compactHeader) {
+                    Text("曲库", fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 }
-            }
-            items(preferences.servers.filter { it.enabled }, key = { it.id }) { server ->
-                FilterPill(
-                    label = server.name.ifBlank { server.type.displayLabel },
-                    selected = preferences.selectedSourceFilter == server.id,
-                    onClick = { onSelectSourceFilter(server.id) }
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(18.dp)
-        ) {
-            items(LibraryTab.entries) { tab ->
-                val selected = tab == libraryState.selectedTab
-                Column(
-                    modifier = Modifier
-                        .clickable { onSelectTab(tab) }
-                        .padding(vertical = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = tab.label,
-                        color = if (selected) SaltTheme.colors.highlight else SaltTheme.colors.subText,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        fontSize = 15.sp
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Box(
-                        modifier = Modifier
-                            .width(20.dp)
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(
-                                if (selected) SaltTheme.colors.highlight else SaltTheme.colors.background
-                            )
-                    )
+                Box(Modifier.weight(1f)) {
+                    LibraryMenu((sources.find { it.first == preferences.selectedSourceFilter }?.second ?: "全部来源") + " ▾",
+                        sources.map { it.second }) { onSelectSourceFilter(sources[it].first) }
                 }
+                IconButton(onOpenSearch) { Icon(Icons.Rounded.Search, "搜索", tint = SaltTheme.colors.text) }
+                LibraryMenu("•••", listOf("添加音乐源", "同步曲库")) { if (it == 0) onAddServer() else onRefresh() }
             }
-        }
 
-        Spacer(modifier = Modifier.height(4.dp))
-
-        if (preferences.localEnabled && !hasLocalAudioPermission &&
-            (preferences.selectedSourceFilter == AppPreferences.SOURCE_FILTER_ALL ||
-                preferences.selectedSourceFilter == LocalMusicSource.SOURCE_ID)
-        ) {
-            RoundedColumn {
-                Item(
-                    onClick = onRequestLocalPermission,
-                    text = "授予本地音频权限",
-                    sub = "允许扫描设备中的本地音乐文件",
-                    iconPainter = rememberVectorPainter(Icons.Rounded.FolderOpen)
-                )
-            }
-        }
-
-        if (libraryState.errors.isNotEmpty()) {
-            RoundedColumn {
-                ItemInfo(
-                    text = libraryState.errors.joinToString("\n"),
-                    infoType = ItemInfoType.Warning
-                )
-            }
-        }
-
-        if (libraryState.isLoading) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentAlignment = Alignment.TopCenter
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(18.dp)
             ) {
-                com.helium.musicplayer.ui.components.TrackListSkeleton(count = 9)
+                items(LibraryTab.entries) { tab ->
+                    val selected = tab == libraryState.selectedTab
+                    Column(
+                        modifier = Modifier
+                            .clickable { onSelectTab(tab) }
+                            .padding(vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = tab.label,
+                            color = if (selected) SaltTheme.colors.highlight else SaltTheme.colors.subText,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            fontSize = 15.sp
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(20.dp)
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(
+                                    if (selected) SaltTheme.colors.highlight else SaltTheme.colors.background
+                                )
+                        )
+                    }
+                }
             }
-        } else {
-            Box(modifier = Modifier.weight(1f)) {
-                val showAddServerAction = preferences.servers.none { it.enabled }
-                androidx.compose.runtime.key(preferences.selectedSourceFilter) {
-                    when (libraryState.selectedTab) {
-                    LibraryTab.TRACKS -> TracksListContent(
-                        locateRequest = locateRequest,
-                        onRetrySync = onRefresh,
-                        tracks = libraryState.tracks,
-                        totalCount = libraryState.displayTrackCount,
-                        currentTrackId = currentTrackId,
-                        isPlaying = isPlaying,
-                        activeDownloads = activeDownloads,
-                        cachedTrackIds = cachedTrackIds,
-                        showCacheBadges = preferences.showCacheBadgesOnline || isOfflineOrDisconnected,
-                        isOfflineOrDisconnected = isOfflineOrDisconnected,
-                        hasMore = libraryState.hasMoreTracks,
-                        isLoadingMore = libraryState.isLoadingMoreTracks,
-                        showAddServerAction = showAddServerAction,
-                        enableSortAndFilter = true,
-                        onLoadMore = onLoadMoreTracks,
-                        onPlayTracks = onPlayTracks,
-                        onPlayNext = onPlayNext,
-                        onAddToQueue = onAddToQueue,
-                        onPlayNextBatch = onPlayNextBatch,
-                        onAddToQueueBatch = onAddToQueueBatch,
-                        onDownloadBatch = onDownloadBatch,
-                        onAddToPlaylist = onAddToPlaylist,
-                        onDownloadOffline = onDownloadOffline,
-                        onDeleteOffline = onDeleteOffline,
-                        onStartTrackMix = onStartTrackMix,
-                        onStartArtistMix = onStartArtistMix,
-                        onShowSpecs = onShowSpecs,
-                        onToggleStar = onToggleStar,
-                        onAddServer = onAddServer
-                    )
 
-                    LibraryTab.ALBUMS -> AlbumsGridContent(
-                        albums = libraryState.albums,
-                        selectedType = libraryState.albumListType,
-                        hasMore = libraryState.hasMoreAlbums,
-                        isLoadingMore = libraryState.isLoadingMoreAlbums,
-                        showAddServerAction = showAddServerAction,
-                        onLoadMore = onLoadMoreAlbums,
-                        onSelectType = onSelectAlbumListType,
-                        onOpenAlbum = onOpenAlbum,
-                        onAddServer = onAddServer
-                    )
+            Spacer(modifier = Modifier.height(4.dp))
 
-                    LibraryTab.ARTISTS -> ArtistsListContent(
-                        artists = libraryState.artists,
-                        artistAvatarMap = artistAvatarMap,
-                        showAddServerAction = showAddServerAction,
-                        onOpenArtist = onOpenArtist,
-                        onEnsureArtistAvatar = onEnsureArtistAvatar,
-                        onAddServer = onAddServer
+            if (preferences.localEnabled && !hasLocalAudioPermission &&
+                (preferences.selectedSourceFilter == AppPreferences.SOURCE_FILTER_ALL ||
+                    preferences.selectedSourceFilter == LocalMusicSource.SOURCE_ID)
+            ) {
+                RoundedColumn {
+                    Item(
+                        onClick = onRequestLocalPermission,
+                        text = "授予本地音频权限",
+                        sub = "允许扫描设备中的本地音乐文件",
+                        iconPainter = rememberVectorPainter(Icons.Rounded.FolderOpen)
                     )
+                }
+            }
 
-                    LibraryTab.PLAYLISTS -> PlaylistsListContent(
-                        playlists = libraryState.playlists,
-                        writableSources = writablePlaylistSources,
-                        showAddServerAction = showAddServerAction,
-                        onOpenPlaylist = onOpenPlaylist,
-                        onCreatePlaylist = onCreatePlaylist,
-                        onAddServer = onAddServer
+            if (libraryState.errors.isNotEmpty()) {
+                RoundedColumn {
+                    ItemInfo(
+                        text = libraryState.errors.joinToString("\n"),
+                        infoType = ItemInfoType.Warning
                     )
+                }
+            }
 
-                    LibraryTab.STARRED -> TracksListContent(
-                        locateRequest = locateRequest,
-                        onRetrySync = onRefresh,
-                        tracks = libraryState.starredTracks,
-                        totalCount = libraryState.starredTracks.size,
-                        currentTrackId = currentTrackId,
-                        isPlaying = isPlaying,
-                        activeDownloads = activeDownloads,
-                        cachedTrackIds = cachedTrackIds,
-                        showCacheBadges = preferences.showCacheBadgesOnline || isOfflineOrDisconnected,
-                        isOfflineOrDisconnected = isOfflineOrDisconnected,
-                        hasMore = false,
-                        isLoadingMore = false,
-                        showAddServerAction = false,
-                        enableSortAndFilter = true,
-                        onLoadMore = {},
-                        onPlayTracks = onPlayTracks,
-                        onPlayNext = onPlayNext,
-                        onAddToQueue = onAddToQueue,
-                        onPlayNextBatch = onPlayNextBatch,
-                        onAddToQueueBatch = onAddToQueueBatch,
-                        onDownloadBatch = onDownloadBatch,
-                        onAddToPlaylist = onAddToPlaylist,
-                        onDownloadOffline = onDownloadOffline,
-                        onDeleteOffline = onDeleteOffline,
-                        onStartTrackMix = onStartTrackMix,
-                        onStartArtistMix = onStartArtistMix,
-                        onShowSpecs = onShowSpecs,
-                        onToggleStar = onToggleStar,
-                        onAddServer = onAddServer,
-                        emptyTitle = "暂无收藏歌曲",
-                        emptySubtitle = "点击红心即可收藏，本地收藏自动持久化，远程收藏同步至服务器"
-                    )
+            if (libraryState.isLoading) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    com.helium.musicplayer.ui.components.TrackListSkeleton(count = 9)
+                }
+            } else {
+                Box(modifier = Modifier.weight(1f)) {
+                    val showAddServerAction = preferences.servers.none { it.enabled }
+                    androidx.compose.runtime.key(preferences.selectedSourceFilter) {
+                        when (libraryState.selectedTab) {
+                        LibraryTab.TRACKS -> TracksListContent(
+                            locateRequest = locateRequest,
+                            onVisibleSong = onVisibleSong,
+                            onScrolled = { compactHeader = it },
+                            detailed = preferences.detailedRows,
+                            showSource = preferences.detailedRows || preferences.selectedSourceFilter == AppPreferences.SOURCE_FILTER_ALL,
+                            onRetrySync = onRefresh,
+                            tracks = libraryState.tracks,
+                            totalCount = libraryState.displayTrackCount,
+                            currentTrackId = currentTrackId,
+                            isPlaying = isPlaying,
+                            activeDownloads = activeDownloads,
+                            cachedTrackIds = cachedTrackIds,
+                            showCacheBadges = preferences.showCacheBadgesOnline || isOfflineOrDisconnected,
+                            isOfflineOrDisconnected = isOfflineOrDisconnected,
+                            hasMore = libraryState.hasMoreTracks,
+                            isLoadingMore = libraryState.isLoadingMoreTracks,
+                            showAddServerAction = showAddServerAction,
+                            enableSortAndFilter = true,
+                            onLoadMore = onLoadMoreTracks,
+                            onPlayTracks = onPlayTracks,
+                            onPlayNext = onPlayNext,
+                            onAddToQueue = onAddToQueue,
+                            onPlayNextBatch = onPlayNextBatch,
+                            onAddToQueueBatch = onAddToQueueBatch,
+                            onDownloadBatch = onDownloadBatch,
+                            onAddToPlaylist = onAddToPlaylist,
+                            onDownloadOffline = onDownloadOffline,
+                            onDeleteOffline = onDeleteOffline,
+                            onStartTrackMix = onStartTrackMix,
+                            onStartArtistMix = onStartArtistMix,
+                            onShowSpecs = onShowSpecs,
+                            onToggleStar = onToggleStar,
+                            onAddServer = onAddServer
+                        )
+
+                        LibraryTab.ALBUMS -> AlbumsGridContent(
+                            albums = libraryState.albums,
+                            selectedType = libraryState.albumListType,
+                            hasMore = libraryState.hasMoreAlbums,
+                            isLoadingMore = libraryState.isLoadingMoreAlbums,
+                            showAddServerAction = showAddServerAction,
+                            onLoadMore = onLoadMoreAlbums,
+                            onSelectType = onSelectAlbumListType,
+                            onOpenAlbum = onOpenAlbum,
+                            onAddServer = onAddServer
+                        )
+
+                        LibraryTab.ARTISTS -> ArtistsListContent(
+                            artists = libraryState.artists,
+                            artistAvatarMap = artistAvatarMap,
+                            showAddServerAction = showAddServerAction,
+                            onOpenArtist = onOpenArtist,
+                            onEnsureArtistAvatar = onEnsureArtistAvatar,
+                            onAddServer = onAddServer
+                        )
+
+                        LibraryTab.PLAYLISTS -> PlaylistsListContent(
+                            playlists = libraryState.playlists,
+                            writableSources = writablePlaylistSources,
+                            showAddServerAction = showAddServerAction,
+                            onOpenPlaylist = onOpenPlaylist,
+                            onCreatePlaylist = onCreatePlaylist,
+                            onAddServer = onAddServer
+                        )
+
+                        LibraryTab.STARRED -> TracksListContent(
+                            locateRequest = locateRequest,
+                            onVisibleSong = onVisibleSong,
+                            onScrolled = { compactHeader = it },
+                            detailed = preferences.detailedRows,
+                            showSource = preferences.detailedRows || preferences.selectedSourceFilter == AppPreferences.SOURCE_FILTER_ALL,
+                            onRetrySync = onRefresh,
+                            tracks = libraryState.starredTracks,
+                            totalCount = libraryState.starredTracks.size,
+                            currentTrackId = currentTrackId,
+                            isPlaying = isPlaying,
+                            activeDownloads = activeDownloads,
+                            cachedTrackIds = cachedTrackIds,
+                            showCacheBadges = preferences.showCacheBadgesOnline || isOfflineOrDisconnected,
+                            isOfflineOrDisconnected = isOfflineOrDisconnected,
+                            hasMore = false,
+                            isLoadingMore = false,
+                            showAddServerAction = false,
+                            enableSortAndFilter = true,
+                            onLoadMore = {},
+                            onPlayTracks = onPlayTracks,
+                            onPlayNext = onPlayNext,
+                            onAddToQueue = onAddToQueue,
+                            onPlayNextBatch = onPlayNextBatch,
+                            onAddToQueueBatch = onAddToQueueBatch,
+                            onDownloadBatch = onDownloadBatch,
+                            onAddToPlaylist = onAddToPlaylist,
+                            onDownloadOffline = onDownloadOffline,
+                            onDeleteOffline = onDeleteOffline,
+                            onStartTrackMix = onStartTrackMix,
+                            onStartArtistMix = onStartArtistMix,
+                            onShowSpecs = onShowSpecs,
+                            onToggleStar = onToggleStar,
+                            onAddServer = onAddServer,
+                            emptyTitle = "暂无收藏歌曲",
+                            emptySubtitle = "点击红心即可收藏，本地收藏自动持久化，远程收藏同步至服务器"
+                        )
+                        }
                     }
                 }
             }
@@ -401,7 +362,11 @@ fun LibraryScreen(
 
 @Composable
 private fun TracksListContent(
+    onScrolled: (Boolean) -> Unit,
+    detailed: Boolean,
+    showSource: Boolean,
     locateRequest: Int,
+    onVisibleSong: (Boolean) -> Unit,
     onRetrySync: () -> Unit,
     tracks: List<Track>,
     totalCount: Int,
@@ -448,13 +413,16 @@ private fun TracksListContent(
     var multiSelectMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val listState = rememberLazyListState()
-    val displayedTracks = remember(tracks, sortOption, filterOption) {
+    var reverse by remember { mutableStateOf(false) }
+    var format by remember { mutableStateOf("") }
+    val formats = remember(tracks) { tracks.mapNotNull { it.suffix?.uppercase() }.distinct().sorted() }
+    val displayedTracks = remember(tracks, sortOption, filterOption, reverse, format, cachedTrackIds) {
         val filtered = when (filterOption) {
             TrackFilterOption.ALL -> tracks
-            TrackFilterOption.LOSSLESS -> tracks.filter { t ->
-                val ext = t.suffix?.lowercase().orEmpty()
-                ext in setOf("flac", "alac", "wav", "ape", "dsf", "dff") || (t.bitDepth ?: 0) >= 16
-            }
+            TrackFilterOption.LOSSLESS -> tracks.filter { it.isLosslessFormat }
+            TrackFilterOption.CACHED -> tracks.filter { it.id in cachedTrackIds }
+            TrackFilterOption.STARRED -> tracks.filter { it.isStarred }
+            TrackFilterOption.FORMAT -> tracks.filter { it.suffix.equals(format, true) }
             TrackFilterOption.OFFLINE -> tracks.filter { t ->
                 t.sourceType == SourceType.LOCAL || t.isDownloadedOffline
             }
@@ -463,10 +431,24 @@ private fun TracksListContent(
             TrackSortOption.DEFAULT -> filtered
             TrackSortOption.RECENT_ADDED -> filtered.sortedByDescending { it.createdMs ?: 0L }
             TrackSortOption.MOST_PLAYED -> filtered.sortedByDescending { it.playCount }
-            TrackSortOption.TITLE -> filtered.sortedBy { it.title.lowercase() }
+            TrackSortOption.TITLE -> filtered.sortedBy { it.displayTitle.lowercase() }
+            TrackSortOption.YEAR -> filtered.sortedByDescending { it.year }
             TrackSortOption.ARTIST -> filtered.sortedBy { it.artist.lowercase() }
-        }
+        }.let { if (reverse) it.asReversed() else it }
     }
+    LaunchedEffect(listState) {
+        androidx.compose.runtime.snapshotFlow { listState.firstVisibleItemIndex > 1 }.collect { onScrolled(it) }
+    }
+    LaunchedEffect(listState, currentTrackId) {
+        androidx.compose.runtime.snapshotFlow {
+            val layout = listState.layoutInfo
+            layout.visibleItemsInfo.any { it.key == currentTrackId && it.offset >= layout.viewportStartOffset &&
+                it.offset + it.size <= layout.viewportEndOffset - layout.afterContentPadding }
+        }.collect { onVisibleSong(it) }
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { onVisibleSong(false); onScrolled(false) } }
+    var flash by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(flash) { if (flash != null) { kotlinx.coroutines.delay(850); flash = null } }
 
     val context = androidx.compose.ui.platform.LocalContext.current
     var seenRequest by remember { mutableStateOf(locateRequest) }
@@ -493,34 +475,36 @@ private fun TracksListContent(
         val headerCount = if (enableSortAndFilter) 2 else 1
         val target = headerCount + index
         listState.animateScrollToItem(target, -listState.layoutInfo.viewportSize.height / 3)
+        flash = currentTrackId
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 112.dp)
+            contentPadding = PaddingValues(bottom = com.helium.musicplayer.ui.LocalPlayerInset.current)
         ) {
             if (enableSortAndFilter) {
                 item(key = "filter_sort_row") {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        items(TrackFilterOption.entries) { opt ->
-                            FilterPill(
-                                label = opt.label,
-                                selected = filterOption == opt,
-                                onClick = { filterOption = opt }
-                            )
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val options = TrackFilterOption.entries.filter { it != TrackFilterOption.FORMAT }
+                        val label = when (filterOption) {
+                            TrackFilterOption.ALL -> "筛选"
+                            TrackFilterOption.FORMAT -> format
+                            else -> filterOption.label
                         }
-                        items(TrackSortOption.entries) { opt ->
-                            FilterPill(
-                                label = opt.label,
-                                selected = sortOption == opt,
-                                onClick = { sortOption = opt }
-                            )
+                        LibraryMenu("$label ▾", options.map { it.label } + formats) { i ->
+                            filterOption = options.getOrNull(i) ?: TrackFilterOption.FORMAT
+                            format = formats.getOrNull(i - options.size).orEmpty()
                         }
+                        LibraryMenu("${sortOption.label} ▾", TrackSortOption.entries.map { it.label }) {
+                            sortOption = TrackSortOption.entries[it]
+                            reverse = false
+                        }
+                        val desc = sortOption in listOf(TrackSortOption.YEAR, TrackSortOption.MOST_PLAYED, TrackSortOption.RECENT_ADDED)
+                        Text(if (sortOption == TrackSortOption.DEFAULT) (if (reverse) "逆序" else "顺序")
+                            else if (desc != reverse) "↓ 降序" else "↑ 升序", fontSize = 13.sp,
+                            modifier = Modifier.clickable { reverse = !reverse }.padding(8.dp))
                     }
                 }
             }
@@ -528,7 +512,7 @@ private fun TracksListContent(
             if (multiSelectMode) {
                 item(key = "multiselect_bar") {
                     val chosenTracks = displayedTracks.filter { it.id in selectedIds }
-                    val barShape = RoundedCornerShape(8.dp)
+                    val barShape = com.helium.musicplayer.ui.theme.LocalHeliumCorners.current.cardShape
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -638,9 +622,9 @@ private fun TracksListContent(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(com.helium.musicplayer.ui.theme.LocalHeliumCorners.current.smallShape)
                                     .background(SaltTheme.colors.subBackground)
-                                    .border(Dp.Hairline, SaltTheme.colors.stroke, RoundedCornerShape(6.dp))
+                                    .border(Dp.Hairline, SaltTheme.colors.stroke, com.helium.musicplayer.ui.theme.LocalHeliumCorners.current.smallShape)
                                     .clickable {
                                         multiSelectMode = true
                                         selectedIds = emptySet()
@@ -655,7 +639,7 @@ private fun TracksListContent(
                             }
                             Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(com.helium.musicplayer.ui.theme.LocalHeliumCorners.current.smallShape)
                                     .background(SaltTheme.colors.highlight.copy(alpha = 0.12f))
                                     .clickable {
                                         if (displayedTracks.isNotEmpty()) onPlayTracks(displayedTracks.shuffled(), 0)
@@ -687,11 +671,12 @@ private fun TracksListContent(
                     LaunchedEffect(displayedTracks.size) { onLoadMore() }
                 }
                 val isSelected = track.id in selectedIds
+                val highlight by androidx.compose.animation.core.animateFloatAsState(if (flash == track.id) 0.18f else 0f, label = "locate")
                 Column(
-                    modifier = Modifier
+                    modifier = Modifier.animateItem()
                         .padding(horizontal = 12.dp)
                         .background(
-                            if (multiSelectMode && isSelected) {
+                            if (highlight > 0f) SaltTheme.colors.highlight.copy(alpha = highlight) else if (multiSelectMode && isSelected) {
                                 SaltTheme.colors.highlight.copy(alpha = 0.08f)
                             } else {
                                 SaltTheme.colors.subBackground
@@ -725,6 +710,7 @@ private fun TracksListContent(
                                 track = track,
                                 isCurrent = track.id == currentTrackId,
                                 isPlaying = isPlaying,
+                                showSourceBadge = showSource, detailed = detailed,
                                 isStreamCached = isCached,
                                 showCacheBadge = showCacheBadges,
                                 isDimmedOffline = isDimmed,
@@ -829,7 +815,7 @@ private fun AlbumsGridContent(
 
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 96.dp),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = com.helium.musicplayer.ui.LocalPlayerInset.current),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize()
@@ -970,7 +956,7 @@ private fun ArtistsListContent(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp, end = 36.dp)
+            contentPadding = PaddingValues(top = 8.dp, bottom = com.helium.musicplayer.ui.LocalPlayerInset.current, end = 36.dp)
         ) {
             itemsIndexed(sortedArtists, key = { _, a -> a.id }) { index, artist ->
                 val artistKey = artist.name.trim().lowercase()
@@ -1106,7 +1092,7 @@ private fun PlaylistsListContent(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp)
+                contentPadding = PaddingValues(top = 8.dp, bottom = com.helium.musicplayer.ui.LocalPlayerInset.current)
             ) {
                 itemsIndexed(playlists, key = { _, p -> p.id }) { index, playlist ->
                     Column(

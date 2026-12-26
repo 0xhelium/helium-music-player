@@ -109,7 +109,7 @@ internal fun ListeningStatsScreen(
             IconButton(onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = SaltTheme.colors.text) }
             Text("听歌足迹", fontSize = 20.sp, fontWeight = FontWeight.Bold)
         }
-        LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 110.dp)) {
+        LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = com.helium.musicplayer.ui.LocalPlayerInset.current)) {
             item {
                 ListeningStatsCard(dashboard.stats, dashboard.statsWindowDays, aiInsightState, hasDeepSeekConfigured,
                     onSelectWindow, onGenerateAiInsight, onOpenMonthlyReport, onOpenSettings)

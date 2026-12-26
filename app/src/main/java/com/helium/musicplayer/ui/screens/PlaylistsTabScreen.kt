@@ -21,7 +21,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -57,6 +61,9 @@ fun PlaylistsTabScreen(
     playlists: List<Playlist>,
     writableSources: List<Pair<String, String>>,
     onTools: () -> Unit,
+    onBackup: () -> Unit,
+    rules: List<com.helium.musicplayer.data.SmartRule>,
+    onRule: (com.helium.musicplayer.data.SmartRule) -> Unit,
     activeMixKind: MixKind? = null,
     isPlaying: Boolean = false,
     hasActiveTrack: Boolean = false,
@@ -86,14 +93,7 @@ fun PlaylistsTabScreen(
                 .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("歌单", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    text = "${playlists.size} 个在线歌单 · 4 个智能混音 · DeepSeek AI",
-                    color = SaltTheme.colors.subText,
-                    style = SaltTheme.textStyles.sub
-                )
-            }
+            Text("歌单", modifier = Modifier.weight(1f), fontSize = 24.sp, fontWeight = FontWeight.Bold)
             IconButton(onClick = onOpenSearch) {
                 Icon(
                     imageVector = Icons.Rounded.Search,
@@ -116,25 +116,49 @@ fun PlaylistsTabScreen(
                     )
                 }
             }
-            IconButton(onClick = onRefresh) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "刷新",
-                    tint = SaltTheme.colors.text
-                )
+            Box {
+                var menu by remember { mutableStateOf(false) }
+                IconButton({ menu = true }) { Icon(Icons.Rounded.MoreVert, "更多", tint = SaltTheme.colors.text) }
+                DropdownMenu(menu, { menu = false }, containerColor = SaltTheme.colors.subBackground) {
+                    DropdownMenuItem({ Text("听歌记录备份") }, { menu = false; onBackup() })
+                    DropdownMenuItem({ Text("刷新歌单") }, { menu = false; onRefresh() })
+                }
             }
         }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 96.dp)
+            contentPadding = PaddingValues(bottom = com.helium.musicplayer.ui.LocalPlayerInset.current)
         ) {
-            item { ItemOuterTitle(text = "混音与智能歌单") }
             item {
-                MixGrid(activeMixKind.takeIf { hasActiveTrack }, isPlaying, onPlayMix, onOpenAiPlaylist, onTools)
+                Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(cardShape)
+                    .background(SaltTheme.colors.highlight.copy(alpha = 0.10f)).clickable(onClick = onOpenAiPlaylist)
+                    .padding(16.dp)) {
+                    Text("✦  AI 创建歌单   ›", color = SaltTheme.colors.highlight, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Text("描述心情或场景，从曲库里挑歌", color = SaltTheme.colors.text.copy(alpha = 0.72f))
+                }
+                ItemOuterTitle(text = "为你混音")
+                MixGrid(activeMixKind.takeIf { hasActiveTrack }, isPlaying, onPlayMix)
             }
-
-            item { ItemOuterTitle(text = "在线歌单 (${playlists.size})") }
+            item {
+                Row(Modifier.fillMaxWidth().clickable(onClick = onTools).padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("智能歌单 · ${rules.size}", modifier = Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                    Text(if (rules.isEmpty()) "从模板创建  ›" else "管理  ›", color = SaltTheme.colors.highlight)
+                }
+                rules.forEach { rule ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp)
+                        .clip(cardShape).background(SaltTheme.colors.subBackground)
+                        .clickable { onRule(rule) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(rule.name, fontWeight = FontWeight.SemiBold)
+                            Text(rule.order.label + if (rule.limit > 0) " · 最多 ${rule.limit} 首" else " · 动态更新", color = SaltTheme.colors.subText)
+                        }
+                        Icon(Icons.Rounded.PlayArrow, "播放", tint = SaltTheme.colors.highlight)
+                    }
+                }
+                ItemOuterTitle(text = "我的歌单 (${playlists.size})")
+            }
 
             if (playlists.isEmpty()) {
                 item {

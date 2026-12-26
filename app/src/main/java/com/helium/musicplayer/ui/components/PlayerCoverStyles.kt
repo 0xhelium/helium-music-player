@@ -1,11 +1,7 @@
 package com.helium.musicplayer.ui.components
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -39,6 +35,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.runtime.withFrameNanos
+import com.helium.musicplayer.ui.theme.LocalHeliumCorners
+import com.helium.musicplayer.data.LyricAppearance
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -80,6 +80,7 @@ fun formatSpeedLabel(speed: Float): String {
 
 @Composable
 fun StyledCoverArtView(
+    appearance: LyricAppearance, left: Boolean, seek: (Long) -> Unit,
     style: PlayerCoverStyle,
     track: Track,
     isPlaying: Boolean,
@@ -97,20 +98,20 @@ fun StyledCoverArtView(
         PlayerCoverStyle.CLASSIC -> {
             Box(
                 modifier = modifier
-                    .fillMaxWidth(0.84f)
+                    .fillMaxWidth(0.92f)
                     .aspectRatio(1f)
                     .graphicsLayer {
                         scaleX = coverScale
                         scaleY = coverScale
                     }
-                    .shadow(if (isPlaying) 20.dp else 8.dp, RoundedCornerShape(8.dp))
+                    .shadow(if (isPlaying) 20.dp else 8.dp, LocalHeliumCorners.current.cardShape)
                     .clickable(onClick = onTapCover)
             ) {
                 CoverArt(
                     url = track.coverArtUrl,
                     cacheKey = track.coverArtKey?.let { "cover:${track.sourceId}:$it" },
                     contentDescription = track.title,
-                    cornerRadius = 8.dp,
+                    cornerRadius = LocalHeliumCorners.current.medium,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -118,6 +119,7 @@ fun StyledCoverArtView(
 
         PlayerCoverStyle.VINYL -> {
             VinylCoverView(
+                progress = (positionMs.toFloat() / track.durationMs.coerceAtLeast(1L)).coerceIn(0f, 1f),
                 track = track,
                 isPlaying = isPlaying,
                 accentColor = accentColor,
@@ -151,6 +153,7 @@ fun StyledCoverArtView(
 
         PlayerCoverStyle.LYRICS_FIRST -> {
             LyricsFirstStageCard(
+                appearance, left, seek,
                 track = track,
                 syncedLines = syncedLines,
                 positionMs = positionMs,
@@ -166,7 +169,28 @@ fun StyledCoverArtView(
 }
 
 @Composable
+private fun rememberDiscRotation(playing: Boolean, seconds: Float): androidx.compose.runtime.State<Float> {
+    val angle = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val speed = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val reduced = com.helium.musicplayer.ui.theme.rememberReducedMotionEnabled()
+    LaunchedEffect(playing, reduced, seconds) {
+        if (reduced) { speed.floatValue = 0f; return@LaunchedEffect }
+        var previous = withFrameNanos { it }
+        while (playing || speed.floatValue > 0f) {
+            withFrameNanos { now ->
+                val dt = ((now - previous) / 1_000_000_000f).coerceIn(0f, 0.08f)
+                previous = now
+                speed.floatValue = (speed.floatValue + dt * if (playing) 2f else -1.6f).coerceIn(0f, 1f)
+                angle.floatValue = (angle.floatValue + dt * speed.floatValue * 360f / seconds) % 360f
+            }
+        }
+    }
+    return angle
+}
+
+@Composable
 private fun VinylCoverView(
+    progress: Float,
     track: Track,
     isPlaying: Boolean,
     accentColor: Color,
@@ -174,30 +198,16 @@ private fun VinylCoverView(
     modifier: Modifier = Modifier
 ) {
     val reducedMotion = com.helium.musicplayer.ui.theme.rememberReducedMotionEnabled()
-    // Persistent rotation angle that pauses smoothly in place without snapping back to 0°
-    val rotation = remember { Animatable(0f) }
-    LaunchedEffect(isPlaying, track.id, reducedMotion) {
-        if (isPlaying && !reducedMotion) {
-            while (true) {
-                val start = rotation.value % 360f
-                rotation.snapTo(start)
-                rotation.animateTo(
-                    targetValue = start + 360f,
-                    animationSpec = tween(durationMillis = 22_000, easing = LinearEasing)
-                )
-            }
-        }
-    }
-
+    val rotation = rememberDiscRotation(isPlaying, 22f)
     val tonearmAngle by animateFloatAsState(
-        targetValue = if (isPlaying) 24f else 0f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 260f),
+        targetValue = if (isPlaying) 16f + progress * 16f else -12f,
+        animationSpec = if (reducedMotion) tween(0) else tween(480),
         label = "tonearmAngle"
     )
 
     Box(
         modifier = modifier
-            .fillMaxWidth(0.86f)
+            .fillMaxWidth(0.90f)
             .aspectRatio(1f)
             .clickable(onClick = onTapCover),
         contentAlignment = Alignment.Center
@@ -288,8 +298,11 @@ private fun VinylCoverView(
             val elbow = Offset(size.width * 0.64f, size.height * 0.68f)
             val head = Offset(size.width * 0.36f, size.height * 0.86f)
 
+            val metal = Brush.radialGradient(listOf(Color.White, Color(0xFF818A98), Color(0xFF292F38)), pivot, 16.dp.toPx())
+            drawLine(Color.Black.copy(alpha = 0.28f), pivot, elbow + Offset(3f, 4f), 6.dp.toPx(), StrokeCap.Round)
+            drawLine(Color.Black.copy(alpha = 0.28f), elbow, head + Offset(3f, 4f), 6.dp.toPx(), StrokeCap.Round)
             // Pivot base
-            drawCircle(color = Color(0xFF3A3D45), radius = 13.dp.toPx(), center = pivot)
+            drawCircle(brush = metal, radius = 15.dp.toPx(), center = pivot)
             drawCircle(color = Color(0xFFD6DAE2), radius = 7.dp.toPx(), center = pivot)
             // Arm shaft
             drawLine(
@@ -346,15 +359,15 @@ private fun ImmersiveCoverView(
                 scaleX = subtle.coerceIn(0.95f, 1.0f)
                 scaleY = subtle.coerceIn(0.95f, 1.0f)
             }
-            .shadow(if (isPlaying) 22.dp else 10.dp, RoundedCornerShape(8.dp))
-            .clip(RoundedCornerShape(8.dp))
+            .shadow(if (isPlaying) 22.dp else 10.dp, LocalHeliumCorners.current.cardShape)
+            .clip(LocalHeliumCorners.current.cardShape)
             .clickable(onClick = onTapCover)
     ) {
         CoverArt(
             url = track.coverArtUrl,
             cacheKey = track.coverArtKey?.let { "cover:${track.sourceId}:$it" },
             contentDescription = track.title,
-            cornerRadius = 8.dp,
+            cornerRadius = LocalHeliumCorners.current.medium,
             modifier = Modifier.fillMaxSize()
         )
         // Rich bottom gradient vignette for legible floating mini-lyrics
@@ -422,39 +435,25 @@ private fun CdJewelCaseCoverView(
     onTapCover: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val discRotation = remember { Animatable(0f) }
+    val discRotation = rememberDiscRotation(isPlaying, 16f)
     val reduced = com.helium.musicplayer.ui.theme.rememberReducedMotionEnabled()
-    LaunchedEffect(isPlaying, track.id, reduced) {
-        if (isPlaying && !reduced) {
-            while (true) {
-                val start = discRotation.value % 360f
-                discRotation.snapTo(start)
-                discRotation.animateTo(
-                    targetValue = start + 360f,
-                    animationSpec = tween(durationMillis = 16_000, easing = LinearEasing)
-                )
-            }
-        }
+    val peek = remember(track.id) { Animatable(if (reduced) 1f else 0f) }
+    LaunchedEffect(track.id, reduced, isPlaying) {
+        peek.animateTo(if (isPlaying) 1f else 0.64f, tween(if (reduced) 0 else 540))
     }
-    val discPeekFraction by animateFloatAsState(
-        targetValue = if (isPlaying) 1f else 0.35f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 240f),
-        label = "cdPeek"
-    )
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth(0.92f)
-            .height(256.dp)
-            .clickable(onClick = onTapCover),
+    BoxWithConstraints(
+        modifier = modifier.fillMaxWidth(0.96f).aspectRatio(1.42f).clickable(onClick = onTapCover),
         contentAlignment = Alignment.CenterStart
     ) {
+        val side = maxWidth * 0.685f
+        val extension = maxWidth * 0.26f * peek.value
+        val inset = (maxWidth - side * 1.07f - extension) / 2f
         // Spinning metallic CD peeking out of the right side of the jewel case
         Box(
             modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .offset(x = (-10 - (1f - discPeekFraction) * 52f).dp)
-                .size(218.dp)
+                .align(Alignment.CenterStart)
+                .offset(x = inset + side * 0.1f + extension)
+                .size(side * 0.97f)
                 .graphicsLayer { rotationZ = discRotation.value }
                 .shadow(12.dp, CircleShape)
                 .clip(CircleShape)
@@ -500,16 +499,16 @@ private fun CdJewelCaseCoverView(
         // Physical Jewel Case body (left clear ribbed spine + crisp square art)
         Row(
             modifier = Modifier
-                .size(width = 244.dp, height = 232.dp)
-                .shadow(18.dp, RoundedCornerShape(6.dp))
-                .clip(RoundedCornerShape(6.dp))
+                .offset(x = inset).size(width = side * 1.07f, height = side)
+                .shadow(18.dp, LocalHeliumCorners.current.smallShape)
+                .clip(LocalHeliumCorners.current.smallShape)
                 .background(Color(0xFF1C1E24))
-                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(6.dp))
+                .border(1.dp, Color.White.copy(alpha = 0.22f), LocalHeliumCorners.current.smallShape)
         ) {
             // Clear plastic ribbed spine
             Box(
                 modifier = Modifier
-                    .width(18.dp)
+                    .width(side * 0.07f)
                     .fillMaxHeight()
                     .background(
                         Brush.horizontalGradient(
@@ -550,114 +549,40 @@ private fun CdJewelCaseCoverView(
 
 @Composable
 private fun LyricsFirstStageCard(
-    track: Track,
-    syncedLines: List<LyricLine>,
-    positionMs: Long,
-    lyricOffsetMs: Long,
-    textColor: Color,
-    subTextColor: Color,
-    accentColor: Color,
-    onTapCover: () -> Unit,
-    modifier: Modifier = Modifier
+    appearance: LyricAppearance, left: Boolean, seek: (Long) -> Unit,
+    track: Track, syncedLines: List<LyricLine>, positionMs: Long, lyricOffsetMs: Long,
+    textColor: Color, subTextColor: Color, accentColor: Color,
+    onTapCover: () -> Unit, modifier: Modifier = Modifier
 ) {
-    val activeIdx = remember(syncedLines, positionMs / 250L, lyricOffsetMs) {
-        if (syncedLines.isEmpty()) -1
-        else {
-            val adj = positionMs + lyricOffsetMs
-            syncedLines.indexOfLast { it.timestampMs <= adj + 120L }
-        }
-    }
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(280.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(textColor.copy(alpha = 0.06f))
-            .border(Dp.Hairline, textColor.copy(alpha = 0.14f), RoundedCornerShape(8.dp))
-            .clickable(onClick = onTapCover)
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        // Compact header strip with small cover + track title
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            CoverArt(
-                url = track.coverArtUrl,
-                cacheKey = track.coverArtKey?.let { "cover:${track.sourceId}:$it" },
-                contentDescription = track.title,
-                cornerRadius = 6.dp,
-                modifier = Modifier.size(44.dp)
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = track.title,
-                    color = textColor,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${track.artist} · 点击展开完整歌词",
-                    color = subTextColor,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-
-        // Focused 5-line rolling lyric window
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
+    val now = positionMs + lyricOffsetMs
+    val active = syncedLines.indexOfLast { it.timestampMs <= now + 120 }
+    BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+        val scale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+        val rowHeight = (appearance.size + 3) * 1.35f * scale + appearance.gap
+        val half = ((maxHeight.value - 68 - rowHeight) / rowHeight / 2).toInt().coerceIn(0, 4)
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center,
+            horizontalAlignment = if (left) Alignment.Start else Alignment.CenterHorizontally) {
+            CoverArt(track.coverArtUrl, "查看完整歌词", Modifier.size(54.dp).clickable(onClick = onTapCover),
+                track.coverArtKey?.let { "cover:${track.sourceId}:$it" }, LocalHeliumCorners.current.medium)
+            Spacer(Modifier.height(14.dp))
             if (syncedLines.isEmpty()) {
-                Text(
-                    text = "暂无同步歌词\n左滑或点击可尝试公开接口匹配",
-                    color = subTextColor,
-                    fontSize = 13.sp,
-                    textAlign = TextAlign.Center
-                )
+                Text("暂无同步歌词 · 点击查看歌词选项", color = subTextColor, modifier = Modifier.clickable(onClick = onTapCover))
             } else {
-                val center = activeIdx.coerceAtLeast(0)
-                val window = ((center - 2)..(center + 2)).mapNotNull { idx ->
-                    syncedLines.getOrNull(idx)?.let { idx to it }
-                }
-                window.forEach { (idx, line) ->
-                    val isCurrent = idx == activeIdx
-                    val dist = kotlin.math.abs(idx - center)
-                    val lineAlpha = when {
-                        isCurrent -> 1f
-                        dist == 1 -> 0.55f
-                        else -> 0.28f
-                    }
-                    Text(
-                        text = line.text,
-                        color = (if (isCurrent) textColor else subTextColor).copy(alpha = lineAlpha),
-                        fontSize = if (isCurrent) 18.sp else 14.sp,
-                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(vertical = 3.dp)
-                    )
-                    if (isCurrent && !line.secondaryText.isNullOrBlank()) {
-                        Text(
-                            text = line.secondaryText,
-                            color = accentColor.copy(alpha = 0.9f),
-                            fontSize = 12.sp,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                val center = active.coerceAtLeast(0)
+                val align = if (left) TextAlign.Start else TextAlign.Center
+                for (i in center - half..center + half) {
+                    val line = syncedLines.getOrNull(i)
+                    val row = Modifier.fillMaxWidth().height(rowHeight.dp)
+                    if (line == null) Spacer(row) else Box(row.clickable {
+                        seek((line.timestampMs - lyricOffsetMs).coerceAtLeast(0L))
+                    }, contentAlignment = if (left) Alignment.CenterStart else Alignment.Center) {
+                        if (i == active) {
+                            val end = syncedLines.getOrNull(i + 1)?.timestampMs ?: (line.timestampMs + 4000L)
+                            KaraokeLyricText(line.text, ((now - line.timestampMs).toFloat() / (end - line.timestampMs).coerceAtLeast(1L)).coerceIn(0f, 1f),
+                                accentColor, textColor.copy(alpha = 0.70f), (appearance.size + 3).sp,
+                                if (appearance.bold) FontWeight.Bold else FontWeight.Medium, align, maxLines = 1)
+                        } else Text(line.text, fontSize = appearance.size.sp, textAlign = align, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, color = textColor.copy(alpha = if (kotlin.math.abs(center - i) <= 1) 0.76f else 0.48f))
                     }
                 }
             }
@@ -709,7 +634,7 @@ fun CoverStylePickerSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(LocalHeliumCorners.current.cardShape)
                         .background(
                             if (selected) SaltTheme.colors.highlight.copy(alpha = 0.14f)
                             else SaltTheme.colors.background
@@ -717,7 +642,7 @@ fun CoverStylePickerSheet(
                         .border(
                             width = if (selected) 1.dp else Dp.Hairline,
                             color = if (selected) SaltTheme.colors.highlight else SaltTheme.colors.stroke,
-                            shape = RoundedCornerShape(8.dp)
+                            shape = LocalHeliumCorners.current.cardShape
                         )
                         .clickable {
                             onSelectStyle(style)
@@ -767,9 +692,9 @@ fun CoverStylePickerSheet(
                         Row(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(LocalHeliumCorners.current.cardShape)
                                 .background(SaltTheme.colors.background)
-                                .border(Dp.Hairline, SaltTheme.colors.stroke, RoundedCornerShape(8.dp))
+                                .border(Dp.Hairline, SaltTheme.colors.stroke, LocalHeliumCorners.current.cardShape)
                                 .clickable {
                                     onDismiss()
                                     onOpenCoverPicker()
@@ -792,9 +717,9 @@ fun CoverStylePickerSheet(
                         Row(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(LocalHeliumCorners.current.cardShape)
                                 .background(SaltTheme.colors.background)
-                                .border(Dp.Hairline, SaltTheme.colors.stroke, RoundedCornerShape(8.dp))
+                                .border(Dp.Hairline, SaltTheme.colors.stroke, LocalHeliumCorners.current.cardShape)
                                 .clickable {
                                     onDismiss()
                                     onOpenLyricsPicker()
@@ -868,7 +793,7 @@ fun PlaybackSpeedSheet(
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(LocalHeliumCorners.current.smallShape)
                             .background(
                                 if (selected) SaltTheme.colors.highlight
                                 else SaltTheme.colors.background
@@ -876,7 +801,7 @@ fun PlaybackSpeedSheet(
                             .border(
                                 width = Dp.Hairline,
                                 color = if (selected) SaltTheme.colors.highlight else SaltTheme.colors.stroke,
-                                shape = RoundedCornerShape(6.dp)
+                                shape = LocalHeliumCorners.current.smallShape
                             )
                             .clickable {
                                 onSelectSpeed(preset)

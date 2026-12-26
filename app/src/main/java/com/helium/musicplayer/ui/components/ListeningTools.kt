@@ -3,6 +3,11 @@ package com.helium.musicplayer.ui.components
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import com.helium.musicplayer.ui.theme.LocalHeliumCorners
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -26,7 +31,7 @@ import com.moriafly.salt.ui.SaltTheme
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ListeningTools(viewModel: HeliumViewModel, rules: List<SmartRule>, onPrompt: () -> Unit, close: () -> Unit) {
+fun ListeningTools(viewModel: HeliumViewModel, rules: List<SmartRule>, backup: Boolean, onPrompt: () -> Unit, close: () -> Unit) {
     val resolver = LocalContext.current.contentResolver
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {
         if (it != null) { viewModel.transferHistory(resolver, it, false); close() }
@@ -36,32 +41,30 @@ fun ListeningTools(viewModel: HeliumViewModel, rules: List<SmartRule>, onPrompt:
     }
     var editing by remember { mutableStateOf<SmartRule?>(null) }
     var deleting by remember { mutableStateOf<SmartRule?>(null) }
-    var backup by remember { mutableStateOf(false) }
     val colors = SaltTheme.colors
-    ModalBottomSheet(
-        onDismissRequest = { if (editing != null) editing = null else close() },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.subBackground,
-        contentColor = colors.text
-    ) {
+    val corners = LocalHeliumCorners.current
+    BackHandler(enabled = editing != null) { editing = null }
+    Box(Modifier.fillMaxSize().background(colors.background)) {
         val palette = if (SaltTheme.configs.isDarkTheme) darkColorScheme() else lightColorScheme()
-        MaterialTheme(colorScheme = palette.copy(primary = colors.highlight, surface = colors.subBackground, onSurface = colors.text)) {
-            Column(Modifier.fillMaxWidth().fillMaxHeight(0.92f).imePadding().padding(horizontal = 18.dp)) {
+        MaterialTheme(colorScheme = palette.copy(primary = colors.highlight, onPrimary = colors.onHighlight,
+            surface = colors.subBackground, onSurface = colors.text),
+            shapes = Shapes(small = corners.smallShape, medium = corners.cardShape, large = corners.cardShape)) {
+            Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 val original = editing
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (original == null) "智能歌单" else if (original.name.isBlank()) "新建规则" else "编辑规则",
-                        Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    TextButton({ if (original == null) close() else editing = null }) {
-                        Text(if (original == null) "关闭" else "取消")
+                    IconButton({ if (original == null) close() else editing = null }) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = colors.text)
                     }
+                    Text(when {
+                        backup -> "听歌记录备份"
+                        original == null -> "智能歌单"
+                        original.name.isBlank() || original !in rules -> "新建规则"
+                        else -> "编辑规则"
+                    }, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = colors.text)
                 }
                 if (original != null) {
                     RuleEditor(original, rules, viewModel, onSaved = { editing = null }, close = close)
                 } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(!backup, { backup = false }, { Text("我的歌单") })
-                        FilterChip(backup, { backup = true }, { Text("听歌记录备份") })
-                    }
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (backup) {
@@ -76,7 +79,7 @@ fun ListeningTools(viewModel: HeliumViewModel, rules: List<SmartRule>, onPrompt:
                             HorizontalDivider()
                             Text("已保存 · ${rules.size}", style = MaterialTheme.typography.titleMedium)
                             if (rules.isEmpty()) {
-                                Text("试试从下列规则开始", color = colors.subText)
+                                Text("从模板开始", color = colors.subText)
                                 listOf(SmartRule("千禧年代", yearFrom = 2000, yearTo = 2009),
                                     SmartRule("离线收藏", favorites = true, offlineOnly = true),
                                     SmartRule("新入库未听", unheard = true, order = SmartOrder.NEWEST, limit = 30)
@@ -85,7 +88,7 @@ fun ListeningTools(viewModel: HeliumViewModel, rules: List<SmartRule>, onPrompt:
                                 }
                             }
                             rules.forEach { saved ->
-                                Surface(shape = MaterialTheme.shapes.medium, color = colors.background) {
+                                Surface(shape = corners.cardShape, color = colors.subBackground) {
                                     Column(Modifier.fillMaxWidth().padding(12.dp)) {
                                         Text(saved.name, style = MaterialTheme.typography.titleMedium)
                                         Text("${saved.order.label} · ${if (saved.limit == 0) "不限数量" else "最多 ${saved.limit} 首"}",

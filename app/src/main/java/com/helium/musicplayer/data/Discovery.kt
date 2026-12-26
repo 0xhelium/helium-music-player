@@ -45,7 +45,6 @@ data class SmartRule(
             counts[event.trackId] = (counts[event.trackId] ?: 0) + 1
         }
         fun plays(t: Track) = maxOf(t.playCount, counts[t.id] ?: 0)
-        val formats = setOf("flac", "alac", "wav", "ape", "dsf", "dff", "aiff")
         val artists = artist.terms()
         val genres = genre.terms()
         val titles = title.terms()
@@ -55,7 +54,7 @@ data class SmartRule(
             val played = maxOf(last[song.id] ?: 0, song.lastPlayedMs ?: 0)
             (!favorites || song.isStarred) &&
                 (!offlineOnly || song.isDownloadedOffline || song.sourceType == SourceType.LOCAL) &&
-                (!lossless || song.suffix?.lowercase() in formats) &&
+                (!lossless || song.isLosslessFormat) &&
                 (yearFrom == 0 || (song.year ?: 0) >= yearFrom) &&
                 (yearTo == 0 || (song.year ?: Int.MAX_VALUE) <= yearTo) &&
                 plays(song) >= minPlays &&

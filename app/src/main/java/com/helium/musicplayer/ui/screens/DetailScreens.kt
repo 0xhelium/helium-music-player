@@ -3,6 +3,17 @@ package com.helium.musicplayer.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Icon
+import com.helium.musicplayer.ui.theme.LocalHeliumCorners
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -68,6 +79,7 @@ import com.moriafly.salt.ui.UnstableSaltUiApi
 @OptIn(UnstableSaltUiApi::class)
 @Composable
 fun AlbumDetailScreen(
+    onArtist: (Track) -> Unit,
     state: AlbumDetailUiState,
     currentTrackId: String?,
     isPlaying: Boolean = false,
@@ -90,6 +102,8 @@ fun AlbumDetailScreen(
     modifier: Modifier = Modifier
 ) {
     val album = state.album
+    val listState = rememberLazyListState()
+    val collapsed by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -97,17 +111,22 @@ fun AlbumDetailScreen(
     ) {
         TitleBar(
             onBack = onBack,
-            text = album?.title ?: "专辑详情"
+            text = if (collapsed) album?.title.orEmpty() else "专辑"
         )
 
         if (state.isLoading) {
             com.helium.musicplayer.ui.components.TrackListSkeleton(count = 8)
             return
         }
-
+        val albumTint = com.helium.musicplayer.ui.components.rememberPlaybackAccent(
+            state.tracks.firstOrNull()?.let { song ->
+                if (album?.coverArtUrl == null) song else song.copy(coverArtUrl = album.coverArtUrl, coverArtKey = album.coverArtKey)
+            }
+        )
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 96.dp)
+            contentPadding = PaddingValues(bottom = com.helium.musicplayer.ui.LocalPlayerInset.current)
         ) {
             if (album != null) {
                 item {
@@ -115,14 +134,14 @@ fun AlbumDetailScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(14.dp),
+                                .background(albumTint.copy(alpha = 0.09f)).padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             CoverArt(
                                 url = album.coverArtUrl,
                                 cacheKey = album.coverArtKey?.let { "cover:${album.sourceId}:$it" },
                                 contentDescription = album.title,
-                                cornerRadius = 12.dp,
+                                cornerRadius = LocalHeliumCorners.current.medium,
                                 isAlbumPlaceholder = true,
                                 modifier = Modifier.size(96.dp)
                             )
@@ -138,7 +157,10 @@ fun AlbumDetailScreen(
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
                                     text = album.artist,
-                                    color = SaltTheme.colors.subText,
+                                    modifier = Modifier.clickable(enabled = state.tracks.isNotEmpty()) {
+                                        state.tracks.firstOrNull()?.let { onArtist(it.copy(artist = album.artist, artistId = album.artistId)) }
+                                    },
+                                    color = SaltTheme.colors.highlight,
                                     style = SaltTheme.textStyles.sub
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
@@ -154,6 +176,8 @@ fun AlbumDetailScreen(
                                         text = buildString {
                                             append("${state.tracks.size} 首")
                                             album.year?.let { append(" · $it") }
+                                            val duration = state.tracks.sumOf { it.durationMs }
+                                            if (duration > 0) append(" · " + com.helium.musicplayer.ui.components.formatDuration(duration))
                                         },
                                         color = SaltTheme.colors.subText,
                                         style = SaltTheme.textStyles.sub
@@ -179,20 +203,20 @@ fun AlbumDetailScreen(
                                         type = ButtonType.Highlight,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    Button(
-                                        onClick = { onPlayTracks(state.tracks.shuffled(), 0) },
-                                        text = "随机播放",
-                                        type = ButtonType.Sub,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                if (album.sourceType != SourceType.LOCAL) {
-                                    Button(
-                                        onClick = { onDownloadAll(state.tracks, album.title) },
-                                        text = "离线下载整张专辑",
-                                        type = ButtonType.Sub,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
+                                    IconButton({ onPlayTracks(state.tracks.shuffled(), 0) }) {
+                                        Icon(Icons.Rounded.Shuffle, "随机播放", tint = SaltTheme.colors.text)
+                                    }
+                                    if (album.sourceType != SourceType.LOCAL) {
+                                        val remaining = state.tracks.filterNot { it.isDownloadedOffline || it.id in activeDownloads }
+                                        val done = state.tracks.count { it.isDownloadedOffline }
+                                        IconButton({ onDownloadAll(remaining, album.title) }, enabled = remaining.isNotEmpty()) {
+                                            when {
+                                                done == state.tracks.size -> Text("已离线", fontSize = 12.sp)
+                                                state.tracks.any { it.id in activeDownloads } -> Text("$done/${state.tracks.size}", fontSize = 11.sp)
+                                                else -> Icon(Icons.Rounded.Download, "下载专辑", tint = SaltTheme.colors.text)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -229,6 +253,7 @@ fun AlbumDetailScreen(
                         onShowSpecs = { onShowSpecs(track) },
                         onStartTrackMix = { onStartTrackMix(track) },
                         onStartArtistMix = { onStartArtistMix(track.artist) },
+                        subtitle = track.artist.takeUnless { it.equals(album?.artist, true) }.orEmpty(),
                         trackNumberPrefix = track.trackNumber ?: (index + 1),
                         showSourceBadge = false
                     )
@@ -262,6 +287,29 @@ fun ArtistDetailScreen(
     modifier: Modifier = Modifier
 ) {
     var showAvatarPicker by remember { mutableStateOf(false) }
+    var showBio by remember { mutableStateOf(false) }
+    var script by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
+    val rawBio = state.enrichment?.bio.orEmpty()
+    val bio by androidx.compose.runtime.produceState(rawBio, rawBio, script) {
+        value = rawBio
+        if (android.os.Build.VERSION.SDK_INT >= 29 && script != 0 && rawBio.isNotBlank()) {
+            val conversion = if (script == 1) "Traditional-Simplified" else "Simplified-Traditional"
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                runCatching { android.icu.text.Transliterator.getInstance(conversion).transliterate(rawBio) }.getOrDefault(rawBio)
+            }
+        }
+    }
+    var menu by remember { mutableStateOf(false) }
+    val songList = androidx.compose.runtime.key(state.artist?.id, state.selectedAlbum?.id) { rememberLazyListState() }
+    var collapsed by remember(songList) { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(songList) {
+        androidx.compose.runtime.snapshotFlow {
+            (if (songList.canScrollBackward) songList.firstVisibleItemIndex else -1) to songList.isScrollInProgress
+        }.collect { (first, scrolling) ->
+            if (scrolling && first > 1) collapsed = true
+            if (first < 0) collapsed = false
+        }
+    }
 
     Column(
         modifier = modifier
@@ -270,7 +318,7 @@ fun ArtistDetailScreen(
     ) {
         TitleBar(
             onBack = onBack,
-            text = state.artist?.name ?: "歌手详情"
+            text = if (collapsed) state.artist?.name.orEmpty() else "歌手"
         )
 
         if (state.isLoading) {
@@ -280,12 +328,28 @@ fun ArtistDetailScreen(
 
         val artist = state.artist ?: return
         val selected = state.selectedAlbum
+        val allSongs = remember(artist, libraryTracks) { artistSongs(artist, null, libraryTracks, emptyList()) }
         val songs = remember(artist, selected, state.albumTracks, libraryTracks) {
-            artistSongs(artist, selected, libraryTracks, state.albumTracks)
+            if (selected == null) allSongs else artistSongs(artist, selected, libraryTracks, state.albumTracks)
         }
-        val height = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = (height * 0.25f).dp)) {
-            item {
+        if (showBio) androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showBio = false }, containerColor = SaltTheme.colors.subBackground,
+            title = { Text(artist.name) },
+            text = {
+                Column {
+                    if (android.os.Build.VERSION.SDK_INT >= 29) Row {
+                        listOf("原文", "简体", "繁體").forEachIndexed { index, label ->
+                            TextButton({ script = index }) {
+                                Text(label, color = if (script == index) SaltTheme.colors.highlight else SaltTheme.colors.subText)
+                            }
+                        }
+                    }
+                    Text(bio, modifier = Modifier.verticalScroll(rememberScrollState()))
+                }
+            },
+            confirmButton = { TextButton({ showBio = false }) { Text("关闭") } }
+        )
+        androidx.compose.animation.AnimatedVisibility(!collapsed) {
                 val enrichment = state.enrichment
                 val isManualOverride = enrichment?.sourceName == com.helium.musicplayer.data.metadata.MetadataEnrichmentService.MANUAL_SOURCE_NAME
                 // Priority: 1) Manual override -> 2) Artist's own server cover -> 3) Auto-enriched -> 4) Album cover
@@ -331,89 +395,64 @@ fun ArtistDetailScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = buildString {
-                                    append("${state.albums.size} 张专辑")
-                                    when {
-                                        isManualOverride -> append(" · 头像：手动替换")
-                                        !artist.coverArtUrl.isNullOrBlank() -> append(" · 头像：曲库原图")
-                                        !enrichment?.sourceName.isNullOrBlank() -> append(" · 来源：${enrichment?.sourceName}")
-                                    }
-                                },
-                                color = SaltTheme.colors.subText,
-                                fontSize = 11.sp
+                                text = "${state.albums.size} 张专辑 · ${allSongs.size} 首",
+                                color = SaltTheme.colors.subText, fontSize = 12.sp
                             )
                         }
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            horizontalAlignment = Alignment.End
-                        ) {
-                            Text(
-                                text = "更换头像",
-                                color = SaltTheme.colors.text,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier
-                                    .clip(corners.smallShape)
-                                    .background(SaltTheme.colors.background)
-                                    .clickable { showAvatarPicker = true }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                            Text(
-                                text = if (state.isLoadingEnrichment) "匹配中..." else "补全简介",
-                                color = SaltTheme.colors.highlight,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier
-                                    .clip(corners.smallShape)
-                                    .background(SaltTheme.colors.highlight.copy(alpha = 0.14f))
-                                    .clickable(enabled = !state.isLoadingEnrichment, onClick = onRefreshArtistInfo)
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
+                        Box {
+                            IconButton({ menu = true }) { Icon(Icons.Rounded.MoreVert, "歌手选项", tint = SaltTheme.colors.text) }
+                            androidx.compose.material3.DropdownMenu(menu, { menu = false }, containerColor = SaltTheme.colors.subBackground) {
+                                androidx.compose.material3.DropdownMenuItem({ Text("更换头像") }, { menu = false; showAvatarPicker = true })
+                                androidx.compose.material3.DropdownMenuItem({ Text(if (state.isLoadingEnrichment) "匹配中…" else "补全简介") },
+                                    { menu = false; onRefreshArtistInfo() }, enabled = !state.isLoadingEnrichment)
+                            }
                         }
                     }
-                    enrichment?.bio?.takeIf { it.isNotBlank() }?.let { bio ->
-                        Text(
-                            text = bio,
-                            color = SaltTheme.colors.subText,
-                            fontSize = 12.sp
-                        )
+                    if (bio.isNotBlank()) {
+                        Row(Modifier.fillMaxWidth().clickable { showBio = true }, verticalAlignment = Alignment.CenterVertically) {
+                            Text(bio, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                color = SaltTheme.colors.text.copy(alpha = 0.72f), fontSize = 12.sp)
+                            Text("  展开", color = SaltTheme.colors.highlight, fontSize = 13.sp)
+                        }
                     }
                 }
-            }
         }
 
         Row(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Column(Modifier.weight(0.34f)) {
+            Column(Modifier.weight(0.30f)) {
                 Text("专辑 · ${state.albums.size}", fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(vertical = 12.dp))
-                LazyColumn(contentPadding = PaddingValues(bottom = 110.dp),
+                LazyColumn(contentPadding = PaddingValues(bottom = com.helium.musicplayer.ui.LocalPlayerInset.current),
                     verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     item {
                         Text("全部歌曲", fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                             color = if (selected == null) SaltTheme.colors.highlight else SaltTheme.colors.text,
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                            modifier = Modifier.fillMaxWidth().clip(LocalHeliumCorners.current.cardShape)
                                 .background(SaltTheme.colors.subBackground).clickable { onSelectAlbum(null) }.padding(10.dp))
                     }
                     items(state.albums, key = { it.id }) { album ->
                         val active = album.id == selected?.id
-                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                        Column(Modifier.fillMaxWidth().clip(LocalHeliumCorners.current.cardShape)
                             .background(if (active) SaltTheme.colors.highlight.copy(alpha = 0.14f) else SaltTheme.colors.subBackground)
                             .clickable { onSelectAlbum(album) }.padding(8.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             CoverArt(url = album.coverArtUrl, contentDescription = album.title,
-                                cornerRadius = 6.dp, isAlbumPlaceholder = true,
-                                modifier = Modifier.width(84.dp).aspectRatio(1f))
+                                cornerRadius = LocalHeliumCorners.current.small, isAlbumPlaceholder = true,
+                                modifier = Modifier.width(60.dp).aspectRatio(1f))
                             Text(album.title, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 color = if (active) SaltTheme.colors.highlight else SaltTheme.colors.text)
-                            Text("${album.songCount} 首", fontSize = 11.sp, color = SaltTheme.colors.subText)
+                            Text(listOfNotNull(album.year?.toString(), "${album.songCount} 首").joinToString(" · "), fontSize = 11.sp, color = SaltTheme.colors.subText)
                         }
                     }
                 }
             }
-            Column(Modifier.weight(0.66f)) {
+            Column(Modifier.weight(0.70f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("歌曲 · ${songs.size}", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    IconButton({ onPlay(songs.shuffled(), 0) }, enabled = songs.isNotEmpty()) {
+                        Icon(Icons.Rounded.Shuffle, "随机播放", tint = SaltTheme.colors.highlight)
+                    }
                     TextButton({ onPlay(songs, 0) }, enabled = songs.isNotEmpty()) {
                         Text("全部播放", fontSize = 13.sp, color = SaltTheme.colors.highlight)
                     }
@@ -429,10 +468,15 @@ fun ArtistDetailScreen(
                         color = SaltTheme.colors.subText, modifier = Modifier.padding(vertical = 12.dp))
                 }
                 androidx.compose.runtime.key(artist.id, selected?.id) {
-                    LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) {
+                    LazyColumn(state = songList, contentPadding = PaddingValues(bottom = com.helium.musicplayer.ui.LocalPlayerInset.current)) {
                         itemsIndexed(songs, key = { _, song -> song.id }) { index, song ->
                             TrackRow(track = song, isCurrent = currentId == song.id, isPlaying = isPlaying,
                                 trackNumberPrefix = index + 1, showSourceBadge = false, compact = true,
+                                subtitle = when {
+                                    !song.artist.equals(artist.name, true) -> song.artist
+                                    selected == null -> song.album
+                                    else -> com.helium.musicplayer.ui.components.formatDuration(song.durationMs)
+                                },
                                 onClick = { onPlay(songs, index) }, onToggleStar = { onStar(song) },
                                 onPlayNext = { onNext(song) }, onAddToQueue = { onQueue(song) })
                         }
@@ -738,10 +782,9 @@ fun PlaylistDetailScreen(
             com.helium.musicplayer.ui.components.TrackListSkeleton(count = 8)
             return
         }
-
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 96.dp)
+            contentPadding = PaddingValues(bottom = com.helium.musicplayer.ui.LocalPlayerInset.current)
         ) {
             if (playlist != null) {
                 item {

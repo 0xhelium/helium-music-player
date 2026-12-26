@@ -46,6 +46,10 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.helium.musicplayer.ui.theme.LocalHeliumCorners
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -144,11 +148,14 @@ import kotlinx.coroutines.withContext
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NowPlayingScreen(
+    onAddToPlaylist: (Track) -> Unit,
+    onDownload: (Track) -> Unit,
     openQueue: Boolean = false,
     onQueueOpened: () -> Unit = {},
     playbackState: PlaybackUiState,
     dynamicBackgroundEnabled: Boolean,
     coverStyle: PlayerCoverStyle = PlayerCoverStyle.CLASSIC,
+    lyricAppearance: com.helium.musicplayer.data.LyricAppearance,
     lyricAlignmentLeft: Boolean = false,
     metadataEnrichEnabled: Boolean = true,
     onSelectCoverStyle: (PlayerCoverStyle) -> Unit = {},
@@ -226,7 +233,6 @@ fun NowPlayingScreen(
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showCoverPickerSheet by remember { mutableStateOf(false) }
     var showLyricsPickerSheet by remember { mutableStateOf(false) }
-    var lastRemovedQueueItem by remember { mutableStateOf<Triple<Int, Track, QueueItemOrigin>?>(null) }
 
     val reducedMotion = rememberReducedMotionEnabled()
 
@@ -241,7 +247,7 @@ fun NowPlayingScreen(
 
     // Apple Music signature cover breathing (1.0x playing -> 0.88x paused); disabled when reduced motion is active
     val coverBreathingScale by animateFloatAsState(
-        targetValue = if (reducedMotion || playbackState.isPlaying) 1.0f else 0.88f,
+        targetValue = if (reducedMotion || playbackState.isPlaying) 1.0f else 0.94f,
         animationSpec = if (reducedMotion) tween(0) else spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
         label = "coverBreathingScale"
     )
@@ -365,7 +371,18 @@ fun NowPlayingScreen(
     }
 
     val isImmersivePortrait = !isLandscape && coverStyle == PlayerCoverStyle.IMMERSIVE && track != null
-    val immersiveCanvas = Color(0xFF0A0A0C)
+    val immersiveCanvas by animateColorAsState(
+        if (dynamicBackgroundEnabled) androidx.compose.ui.graphics.lerp(Color(0xFF090A0D), extractedMid ?: defaultAccent, 0.16f)
+        else Color(0xFF0A0A0C), tween(if (reducedMotion) 0 else 500), label = "immersiveTint")
+    val corners = LocalHeliumCorners.current
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(isImmersivePortrait, view) {
+        val window = (view.context as? android.app.Activity)?.window
+        val controller = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, view) }
+        val original = controller?.isAppearanceLightStatusBars
+        if (isImmersivePortrait) controller?.isAppearanceLightStatusBars = false
+        onDispose { if (isImmersivePortrait && original != null) controller.isAppearanceLightStatusBars = original }
+    }
     val fgPrimary = if (isImmersivePortrait) Color.White else SaltTheme.colors.text
     val fgSecondary = if (isImmersivePortrait) Color.White.copy(alpha = 0.68f) else SaltTheme.colors.subText
 
@@ -406,10 +423,11 @@ fun NowPlayingScreen(
                         .background(
                             Brush.verticalGradient(
                                 colorStops = arrayOf(
-                                    0.0f to Color.Black.copy(alpha = 0.42f),
-                                    0.18f to Color.Transparent,
+                                    0.0f to Color.Black.copy(alpha = 0.62f),
+                                    0.19f to Color.Black.copy(alpha = 0.52f),
+                                    0.34f to Color.Transparent,
                                     0.56f to Color.Transparent,
-                                    0.80f to immersiveCanvas.copy(alpha = 0.72f),
+                                    0.80f to immersiveCanvas.copy(alpha = 0.58f),
                                     0.94f to immersiveCanvas.copy(alpha = 0.96f),
                                     1.0f to immersiveCanvas
                                 )
@@ -546,7 +564,7 @@ fun NowPlayingScreen(
                         activeIndex = activeLyricIndex,
                         activeLineProgress = activeLyricProgress,
                         lyricOffsetMs = playbackState.lyricOffsetMs,
-                        leftAligned = lyricAlignmentLeft,
+                        appearance = lyricAppearance, leftAligned = lyricAlignmentLeft,
                         immersiveDark = false,
                         onSeekTo = onSeekTo,
                         onAdjustOffset = onAdjustLyricOffset,
@@ -598,7 +616,9 @@ fun NowPlayingScreen(
                     modifier = Modifier.weight(1f),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    if (track != null && !isImmersivePortrait) {
+                    if (track != null && isImmersivePortrait) {
+                        Text("正在播放", color = Color.White, fontSize = 13.sp)
+                    } else if (track != null) {
                         SourceChipBadge(
                             sourceType = track.sourceType,
                             label = if (track.isDownloadedOffline) "${track.sourceName} · 离线"
@@ -609,6 +629,7 @@ fun NowPlayingScreen(
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = badge,
+                                modifier = Modifier.clickable { showSpecsDialog = true },
                                 color = fgSecondary,
                                 fontSize = 11.sp
                             )
@@ -622,26 +643,6 @@ fun NowPlayingScreen(
                         tint = if (coverStyle != PlayerCoverStyle.CLASSIC && !isImmersivePortrait) {
                             SaltTheme.colors.highlight
                         } else fgPrimary.copy(alpha = 0.85f)
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        coroutineScope.launch {
-                            pagerState.animateScrollToPage(if (showLyrics) 0 else 1)
-                        }
-                    }
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Lyrics,
-                        contentDescription = "切换歌词",
-                        tint = if (showLyrics) SaltTheme.colors.highlight else fgPrimary.copy(alpha = 0.85f)
-                    )
-                }
-                IconButton(onClick = { showQueueSheet = true }) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                        contentDescription = "播放队列",
-                        tint = fgPrimary
                     )
                 }
             }
@@ -764,8 +765,12 @@ fun NowPlayingScreen(
                                     }
                                 }
                             } else {
+                                val preview = if (lyricAppearance.preview && coverStyle != PlayerCoverStyle.LYRICS_FIRST)
+                                    com.helium.musicplayer.ui.components.miniLyric(syncedLines.getOrNull(activeLyricIndex)?.text) else null
                                 AnimatedContent(
+                                    modifier = Modifier.padding(bottom = if (lyricAppearance.preview && coverStyle != PlayerCoverStyle.LYRICS_FIRST) 32.dp else 0.dp),
                                     targetState = track to coverStyle,
+                                    contentKey = { it.first.id to it.second },
                                     transitionSpec = {
                                         val dir = if (playbackState.lastSkipDirection >= 0) 1 else -1
                                         if (reducedMotion) {
@@ -784,6 +789,7 @@ fun NowPlayingScreen(
                                     label = "coverArtTransition"
                                 ) { (animTrack, activeStyle) ->
                                     StyledCoverArtView(
+                                        appearance = lyricAppearance, left = lyricAlignmentLeft, seek = onSeekTo,
                                         style = activeStyle,
                                         track = animTrack,
                                         isPlaying = playbackState.isPlaying,
@@ -799,6 +805,8 @@ fun NowPlayingScreen(
                                         }
                                     )
                                 }
+                                if (preview != null) Text(preview, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp),
+                                    fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = fgPrimary)
                             }
                         }
                     } else {
@@ -811,7 +819,7 @@ fun NowPlayingScreen(
                             activeIndex = activeLyricIndex,
                             activeLineProgress = activeLyricProgress,
                             lyricOffsetMs = playbackState.lyricOffsetMs,
-                            leftAligned = lyricAlignmentLeft,
+                            appearance = lyricAppearance, leftAligned = lyricAlignmentLeft,
                             immersiveDark = isImmersivePortrait,
                             onSeekTo = onSeekTo,
                             onAdjustOffset = onAdjustLyricOffset,
@@ -1061,12 +1069,12 @@ fun NowPlayingScreen(
                         imageVector = Icons.Rounded.SkipPrevious,
                         contentDescription = "上一曲",
                         tint = fgPrimary,
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size(36.dp)
                     )
                 }
                 Box(
                     modifier = Modifier
-                        .size(if (compact) 56.dp else 66.dp)
+                        .size(if (compact) 52.dp else 60.dp)
                         .graphicsLayer {
                             scaleX = playBtnScale.value
                             scaleY = playBtnScale.value
@@ -1110,7 +1118,7 @@ fun NowPlayingScreen(
                         imageVector = Icons.Rounded.SkipNext,
                         contentDescription = "下一曲",
                         tint = fgPrimary,
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size(36.dp)
                     )
                 }
                 IconButton(onClick = onCycleRepeat) {
@@ -1244,217 +1252,79 @@ fun NowPlayingScreen(
                     }
                 }
 
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .clickable { showQueueSheet = true }
-                        .padding(horizontal = 14.dp, vertical = 4.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(34.dp)
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(fgSecondary.copy(alpha = 0.35f))
-                    )
-                }
             }
         }
         }
     }
 
     if (showMoreSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showMoreSheet = false },
-            containerColor = SaltTheme.colors.subBackground,
-            shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)
-        ) {
-            val speedActive = kotlin.math.abs(playbackState.playbackSpeed - 1.0f) > 0.02f
-            val sleepSubtitle = when {
-                playbackState.sleepTimer.stopAfterCurrentTrack -> "播完当前曲目后停止"
-                playbackState.sleepTimer.stopAfterTracksRemaining > 0 -> "再播 ${playbackState.sleepTimer.stopAfterTracksRemaining} 首后停止"
-                playbackState.sleepTimer.active -> "剩余 ${formatDuration(playbackState.sleepTimer.remainingMs)}"
-                else -> "未开启"
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 26.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = track?.title ?: "更多控制",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (track != null) {
-                    Text(
-                        text = "${track.artist} · ${track.album}",
-                        color = SaltTheme.colors.subText,
-                        style = SaltTheme.textStyles.sub,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+        val bg = if (isImmersivePortrait) Color(0xFF191B20) else SaltTheme.colors.subBackground
+        val fg = if (isImmersivePortrait) Color.White else SaltTheme.colors.text
+        var metadata by remember { mutableStateOf(false) }
+        ModalBottomSheet(onDismissRequest = { showMoreSheet = false }, containerColor = bg,
+            sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            shape = corners.sheetShape) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)
+                .padding(bottom = 18.dp)) {
+                @Composable
+                fun Action(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, action: () -> Unit) {
+                    Row(Modifier.fillMaxWidth().clickable { showMoreSheet = false; action() }.padding(vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Icon(icon, null, tint = fg, modifier = Modifier.size(22.dp))
+                        Text(label, color = fg, modifier = Modifier.weight(1f))
+                        Text("›", color = fg.copy(alpha = 0.58f))
+                    }
                 }
-                Spacer(modifier = Modifier.height(2.dp))
-
-                // Quick 2x2 grid of primary audio controls
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterPill(
-                        label = if (speedActive) "倍速 ${formatSpeedLabel(playbackState.playbackSpeed)}" else "倍速 1.0x",
-                        selected = speedActive,
-                        onClick = {
-                            showMoreSheet = false
-                            showSpeedSheet = true
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilterPill(
-                        label = if (playbackState.equalizer.enabled) "均衡器 · 开" else "均衡器",
-                        selected = playbackState.equalizer.enabled,
-                        onClick = {
-                            showMoreSheet = false
-                            showEqSheet = true
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
+                if (track != null) Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    CoverArt(track.coverArtUrl, track.displayTitle, Modifier.size(52.dp), coverCacheKey, corners.small)
+                    Column(Modifier.weight(1f)) {
+                        Text(track.displayTitle, color = fg, fontWeight = FontWeight.Bold, fontSize = 18.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${track.artist} · ${track.album}", color = fg.copy(alpha = 0.7f), fontSize = 13.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    IconButton({ onToggleStar(track) }) {
+                        Icon(if (track.isStarred) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "收藏", tint = fg)
+                    }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterPill(
-                        label = if (playbackState.sleepTimer.active) "定时 · $sleepSubtitle" else "睡眠定时",
-                        selected = playbackState.sleepTimer.active,
-                        onClick = {
-                            showMoreSheet = false
-                            showSleepSheet = true
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilterPill(
-                        label = "封面样式 · ${coverStyle.label}",
-                        selected = false,
-                        onClick = {
-                            showMoreSheet = false
-                            showStyleSheet = true
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                ItemDivider(startIndent = 0.dp)
-
-                if (track != null) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterPill(
-                            label = "音频规格详情",
-                            selected = false,
-                            onClick = {
-                                showMoreSheet = false
-                                showSpecsDialog = true
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (playbackState.lyrics?.isSynced == true) {
-                            FilterPill(
-                                label = "分享歌词海报",
-                                selected = false,
-                                onClick = {
-                                    showMoreSheet = false
-                                    showPosterSheet = true
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
+                Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    @Composable
+                    fun Quick(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, action: () -> Unit) {
+                        Column(Modifier.weight(1f).clip(corners.cardShape).background(fg.copy(alpha = 0.07f))
+                            .clickable { showMoreSheet = false; action() }.padding(vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Icon(icon, null, tint = fg)
+                            Text(title, fontSize = 12.sp, color = fg)
                         }
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterPill(
-                            label = "以这首开混音",
-                            selected = false,
-                            onClick = {
-                                showMoreSheet = false
-                                onStartTrackMix(track)
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilterPill(
-                            label = "开歌手混音",
-                            selected = false,
-                            onClick = {
-                                showMoreSheet = false
-                                onStartArtistMix(track.artist)
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterPill(
-                            label = "查看歌手",
-                            selected = false,
-                            onClick = {
-                                showMoreSheet = false
-                                onOpenArtistByTrack(track)
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilterPill(
-                            label = "查看专辑",
-                            selected = false,
-                            onClick = {
-                                showMoreSheet = false
-                                onOpenAlbumByTrack(track)
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterPill(
-                            label = "更换封面",
-                            selected = false,
-                            onClick = {
-                                showMoreSheet = false
-                                showCoverPickerSheet = true
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilterPill(
-                            label = "更换歌词",
-                            selected = false,
-                            onClick = {
-                                showMoreSheet = false
-                                showLyricsPickerSheet = true
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilterPill(
-                            label = "重匹配",
-                            selected = false,
-                            onClick = {
-                                showMoreSheet = false
-                                onRematchMetadata()
-                            },
-                            modifier = Modifier.weight(0.9f)
-                        )
+                    Quick(Icons.Rounded.Speed, "倍速 " + formatSpeedLabel(playbackState.playbackSpeed)) { showSpeedSheet = true }
+                    Quick(Icons.Rounded.Equalizer, if (playbackState.equalizer.enabled) "均衡器 · 开" else "均衡器") { showEqSheet = true }
+                    Quick(Icons.Rounded.Bedtime, when {
+                        playbackState.sleepTimer.stopAfterCurrentTrack -> "本首结束"
+                        playbackState.sleepTimer.stopAfterTracksRemaining > 0 -> "剩 ${playbackState.sleepTimer.stopAfterTracksRemaining} 首"
+                        playbackState.sleepTimer.active -> formatDuration(playbackState.sleepTimer.remainingMs)
+                        else -> "睡眠定时"
+                    }) { showSleepSheet = true }
+                }
+                if (track != null) {
+                    Action(Icons.Rounded.Add, "添加到歌单") { onAddToPlaylist(track) }
+                    if (track.sourceType != SourceType.LOCAL && !track.isDownloadedOffline)
+                        Action(Icons.Rounded.Download, "离线下载") { onDownload(track) }
+                    Action(Icons.Rounded.Shuffle, "歌曲混音") { onStartTrackMix(track) }
+                    Action(Icons.Rounded.GraphicEq, "歌手混音") { onStartArtistMix(track.artist) }
+                    androidx.compose.material3.HorizontalDivider(color = fg.copy(alpha = 0.1f))
+                    Action(Icons.Rounded.Person, "查看歌手") { onOpenArtistByTrack(track) }
+                    Action(Icons.Rounded.Album, "查看专辑") { onOpenAlbumByTrack(track) }
+                    Action(Icons.Rounded.Info, "音频规格") { showSpecsDialog = true }
+                    if (playbackState.lyrics?.isSynced == true) Action(Icons.Rounded.Share, "分享歌词海报") { showPosterSheet = true }
+                    androidx.compose.material3.HorizontalDivider(color = fg.copy(alpha = 0.1f))
+                    Text(if (metadata) "歌曲信息与匹配  ↑" else "歌曲信息与匹配  ↓", color = fg,
+                        modifier = Modifier.fillMaxWidth().clickable { metadata = !metadata }.padding(vertical = 16.dp))
+                    if (metadata) {
+                        Action(Icons.Rounded.Image, "更换封面") { showCoverPickerSheet = true }
+                        Action(Icons.Rounded.Lyrics, "更换歌词") { showLyricsPickerSheet = true }
+                        Action(Icons.Rounded.Refresh, "重新匹配") { onRematchMetadata() }
                     }
                 }
             }
@@ -1480,229 +1350,9 @@ fun NowPlayingScreen(
     }
 
     if (showQueueSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showQueueSheet = false },
-            containerColor = SaltTheme.colors.subBackground
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 24.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = "播放队列 (${playbackState.queue.size})",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp
-                        )
-                        if (playbackState.isAppendingAutoplay) {
-                            Text(
-                                text = "正在为你自动续播相似曲目...",
-                                color = SaltTheme.colors.highlight,
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FilterPill(
-                            label = if (playbackState.autoplayEnabled) "续播 ∞ 开" else "续播 ∞",
-                            selected = playbackState.autoplayEnabled,
-                            onClick = { onToggleAutoplay(!playbackState.autoplayEnabled) }
-                        )
-                        if (playbackState.queue.isNotEmpty()) {
-                            FilterPill(
-                                label = "存歌单",
-                                selected = false,
-                                onClick = {
-                                    onSaveQueueAsPlaylist(playbackState.queue)
-                                }
-                            )
-                        }
-                    }
-                }
-                if (playbackState.queue.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (playbackState.currentIndex in 0 until playbackState.queue.lastIndex) {
-                            Text(
-                                text = "清空待播",
-                                color = SaltTheme.colors.subText,
-                                style = SaltTheme.textStyles.sub,
-                                modifier = Modifier
-                                    .clickable { onClearUpcomingQueue() }
-                                    .padding(vertical = 4.dp)
-                            )
-                        }
-                        Text(
-                            text = "清空全部",
-                            color = Color(0xFFE53935),
-                            style = SaltTheme.textStyles.sub,
-                            modifier = Modifier
-                                .clickable {
-                                    onClearQueue()
-                                    showQueueSheet = false
-                                }
-                                .padding(vertical = 4.dp)
-                        )
-                    }
-                }
-                lastRemovedQueueItem?.let { (removedIdx, removedTrack, removedOrigin) ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 4.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(SaltTheme.colors.highlight.copy(alpha = 0.14f))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "已移除「${removedTrack.title}」",
-                            color = SaltTheme.colors.text,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = "撤销",
-                            color = SaltTheme.colors.highlight,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
-                            modifier = Modifier
-                                .clickable {
-                                    onRestoreQueueItem(removedIdx, removedTrack, removedOrigin)
-                                    lastRemovedQueueItem = null
-                                }
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-                ItemDivider(startIndent = 0.dp)
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(360.dp)
-                ) {
-                    itemsIndexed(playbackState.queue, key = { idx, t -> "${idx}_${t.id}" }) { index, qTrack ->
-                        val isCur = index == playbackState.currentIndex
-                        val origin = playbackState.queueOrigins[qTrack.id] ?: QueueItemOrigin.USER_PLAY
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    onSelectQueueIndex(index)
-                                    showQueueSheet = false
-                                }
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (isCur) {
-                                AnimatedPlayingIndicator(
-                                    isPlaying = playbackState.isPlaying,
-                                    tint = SaltTheme.colors.highlight,
-                                    modifier = Modifier.padding(end = 10.dp)
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = qTrack.displayTitle,
-                                        color = if (isCur) SaltTheme.colors.highlight else SaltTheme.colors.text,
-                                        fontWeight = if (isCur) FontWeight.Bold else FontWeight.Normal,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    if (origin.label.isNotBlank() && !isCur) {
-                                        Text(
-                                            text = origin.label,
-                                            color = SaltTheme.colors.highlight,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(4.dp))
-                                                .background(SaltTheme.colors.highlight.copy(alpha = 0.14f))
-                                                .padding(horizontal = 5.dp, vertical = 1.dp)
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = buildString {
-                                        append(qTrack.artist)
-                                        if (qTrack.sourceName.isNotBlank()) append(" · ${qTrack.sourceName}")
-                                    },
-                                    color = SaltTheme.colors.subText,
-                                    style = SaltTheme.textStyles.sub,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (index > 0) {
-                                IconButton(
-                                    onClick = { onMoveQueueItem(index, index - 1) },
-                                    modifier = Modifier.size(36.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.ArrowUpward,
-                                        contentDescription = "上移",
-                                        tint = SaltTheme.colors.subText,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-                            if (index < playbackState.queue.lastIndex) {
-                                IconButton(
-                                    onClick = { onMoveQueueItem(index, index + 1) },
-                                    modifier = Modifier.size(36.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.ArrowDownward,
-                                        contentDescription = "下移",
-                                        tint = SaltTheme.colors.subText,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-                            IconButton(
-                                onClick = {
-                                    lastRemovedQueueItem = Triple(index, qTrack, origin)
-                                    onRemoveQueueItem(index)
-                                },
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "移除",
-                                    tint = SaltTheme.colors.subText,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                        ItemDivider(startIndent = 14.dp)
-                    }
-                }
-            }
-        }
+        PlaybackQueue(playbackState, isImmersivePortrait, { showQueueSheet = false }, onSelectQueueIndex,
+            onMoveQueueItem, onRemoveQueueItem, onRestoreQueueItem, onClearUpcomingQueue, onClearQueue,
+            onSaveQueueAsPlaylist, onToggleAutoplay)
     }
 
     if (showSleepSheet) {
@@ -1932,6 +1582,7 @@ private fun LyricsPanel(
     activeIndex: Int,
     activeLineProgress: Float,
     lyricOffsetMs: Long,
+    appearance: com.helium.musicplayer.data.LyricAppearance,
     leftAligned: Boolean,
     immersiveDark: Boolean = false,
     onSeekTo: (Long) -> Unit,
@@ -2064,7 +1715,7 @@ private fun LyricsPanel(
                             drawRect(brush = edgeFadeBrush, blendMode = BlendMode.DstIn)
                         },
                     contentPadding = PaddingValues(top = 48.dp, bottom = 76.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                    verticalArrangement = Arrangement.spacedBy(appearance.gap.dp)
                 ) {
                     itemsIndexed(
                         items = lyrics.syncedLines,
@@ -2174,15 +1825,15 @@ private fun LyricsPanel(
                                             progress = sweep,
                                             filledColor = activeFillColor,
                                             unfilledColor = activeUnfilledColor,
-                                            fontSize = if (leftAligned) 20.sp else 18.sp,
-                                            fontWeight = FontWeight.Bold,
+                                            fontSize = (appearance.size + if (leftAligned) 2 else 0).sp,
+                                            fontWeight = if (appearance.bold) FontWeight.Bold else FontWeight.Medium,
                                             textAlign = if (alignStart) TextAlign.Start else TextAlign.Center
                                         )
                                     } else {
                                         Text(
                                             text = line.text,
                                             color = if (isSelected) activeFillColor else primaryFg,
-                                            fontSize = if (leftAligned) 19.sp else 17.sp,
+                                            fontSize = (appearance.size + if (leftAligned) 1 else -1).sp,
                                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                             textAlign = if (alignStart) TextAlign.Start else TextAlign.Center
                                         )

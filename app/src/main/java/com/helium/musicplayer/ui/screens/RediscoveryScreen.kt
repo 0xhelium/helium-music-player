@@ -63,7 +63,7 @@ fun RediscoveryScreen(
                 TextButton({ onPlay(tracks.shuffled(), 0) }) { Text("随机连播", color = SaltTheme.colors.highlight) }
                 TextButton(onSave) { Text("存为歌单", color = SaltTheme.colors.highlight) }
             }
-            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 96.dp)) {
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = com.helium.musicplayer.ui.LocalPlayerInset.current)) {
                 itemsIndexed(tracks, key = { _, song -> song.id }) { index, song ->
                     TrackRow(
                         track = song, isCurrent = currentId == song.id, isPlaying = playing,

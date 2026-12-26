@@ -31,6 +31,8 @@ private val Context.heliumDataStore: DataStore<Preferences> by preferencesDataSt
     name = "helium_music_settings"
 )
 
+data class LyricAppearance(val size: Int = 18, val gap: Int = 16, val bold: Boolean = true, val preview: Boolean = false)
+
 data class AppPreferences(
     val servers: List<ServerConfig> = emptyList(),
     val localEnabled: Boolean = true,
@@ -62,6 +64,8 @@ data class AppPreferences(
     val hiddenHomeSections: Set<HomeSectionKind> = emptySet(),
     val lastLibrarySyncMs: Long = 0L,
     val lyricAlignmentLeft: Boolean = false,
+    val lyricAppearance: LyricAppearance = LyricAppearance(),
+    val detailedRows: Boolean = false,
     val miniPlayerLyricsEnabled: Boolean = true,
     val searchHistory: List<String> = emptyList(),
     val pinnedSearchHistory: List<String> = emptyList(),
@@ -133,6 +137,11 @@ class ServerConfigStore(private val context: Context) {
         val HOME_SECTION_ORDER_JSON = stringPreferencesKey("home_section_order_json")
         val HIDDEN_HOME_SECTIONS_JSON = stringPreferencesKey("hidden_home_sections_json")
         val LAST_LIBRARY_SYNC_MS = longPreferencesKey("last_library_sync_ms")
+        val LYRIC_SIZE = intPreferencesKey("lyric_size")
+        val LYRIC_GAP = intPreferencesKey("lyric_gap")
+        val LYRIC_BOLD = booleanPreferencesKey("lyric_bold")
+        val LYRIC_PREVIEW = booleanPreferencesKey("lyric_preview")
+        val DETAILED_ROWS = booleanPreferencesKey("detailed_rows")
         val LYRIC_ALIGNMENT_LEFT = booleanPreferencesKey("lyric_alignment_left")
         val MINI_PLAYER_LYRICS = booleanPreferencesKey("mini_player_lyrics")
         val SEARCH_HISTORY_JSON = stringPreferencesKey("search_history_json")
@@ -231,6 +240,9 @@ class ServerConfigStore(private val context: Context) {
             homeSectionOrder = homeSectionOrder,
             hiddenHomeSections = hiddenHomeSections,
             lastLibrarySyncMs = prefs[Keys.LAST_LIBRARY_SYNC_MS] ?: 0L,
+            lyricAppearance = LyricAppearance(prefs[Keys.LYRIC_SIZE] ?: 18, prefs[Keys.LYRIC_GAP] ?: 16,
+                prefs[Keys.LYRIC_BOLD] ?: true, prefs[Keys.LYRIC_PREVIEW] ?: false),
+            detailedRows = prefs[Keys.DETAILED_ROWS] ?: false,
             lyricAlignmentLeft = prefs[Keys.LYRIC_ALIGNMENT_LEFT] ?: false,
             miniPlayerLyricsEnabled = prefs[Keys.MINI_PLAYER_LYRICS] ?: true,
             searchHistory = searchHistory,
@@ -385,6 +397,19 @@ class ServerConfigStore(private val context: Context) {
 
     suspend fun setCrossfadeDurationSec(seconds: Int) {
         context.heliumDataStore.edit { it[Keys.CROSSFADE_DURATION_SEC] = seconds.coerceIn(0, 8) }
+    }
+
+    suspend fun setLyricAppearance(style: LyricAppearance) {
+        context.heliumDataStore.edit {
+            it[Keys.LYRIC_SIZE] = style.size.coerceIn(14, 28)
+            it[Keys.LYRIC_GAP] = style.gap.coerceIn(8, 24)
+            it[Keys.LYRIC_BOLD] = style.bold
+            it[Keys.LYRIC_PREVIEW] = style.preview
+        }
+    }
+
+    suspend fun setDetailedRows(show: Boolean) {
+        context.heliumDataStore.edit { it[Keys.DETAILED_ROWS] = show }
     }
 
     suspend fun setLyricAlignmentLeft(leftAligned: Boolean) {

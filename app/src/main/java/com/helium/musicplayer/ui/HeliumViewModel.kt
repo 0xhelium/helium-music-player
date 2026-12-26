@@ -1010,7 +1010,7 @@ class HeliumViewModel(
             _artistDetail.update { state ->
                 if (state.artist?.id != artist.id) state
                 else state.copy(
-                    albums = loaded,
+                    albums = loaded.distinctBy { it.sourceId to it.remoteId.ifBlank { it.id } },
                     isLoading = false,
                     error = if (loaded.isEmpty()) res.exceptionOrNull()?.message else null
                 )
@@ -1857,6 +1857,14 @@ class HeliumViewModel(
         viewModelScope.launch {
             configStore.setCrossfadeDurationSec(seconds)
         }
+    }
+
+    fun setLyricAppearance(style: com.helium.musicplayer.data.LyricAppearance) {
+        viewModelScope.launch { configStore.setLyricAppearance(style) }
+    }
+
+    fun setDetailedRows(show: Boolean) {
+        viewModelScope.launch { configStore.setDetailedRows(show) }
     }
 
     fun setLyricAlignmentLeft(leftAligned: Boolean) {

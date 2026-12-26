@@ -75,6 +75,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -329,6 +334,8 @@ fun TrackRow(
     downloadProgress: Float? = null,
     trackNumberPrefix: Int? = null,
     compact: Boolean = false,
+    subtitle: String? = null,
+    detailed: Boolean = false,
     showSourceBadge: Boolean = true,
     modifier: Modifier = Modifier
 ) {
@@ -380,7 +387,7 @@ fun TrackRow(
                     url = track.coverArtUrl,
                     cacheKey = track.coverArtKey?.let { "cover:${track.sourceId}:$it" },
                     contentDescription = track.title,
-                    cornerRadius = 8.dp,
+                    cornerRadius = corners.small,
                     modifier = Modifier.fillMaxSize()
                 )
                 if (isCurrent) {
@@ -438,8 +445,7 @@ fun TrackRow(
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(2.dp))
-            Row(
+            if (subtitle != "") Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -450,7 +456,7 @@ fun TrackRow(
                     )
                 }
                 Text(
-                    text = buildString {
+                    text = subtitle ?: buildString {
                         append(track.artist)
                         if (track.album.isNotBlank()) {
                             append(" · ")
@@ -469,7 +475,8 @@ fun TrackRow(
         Spacer(modifier = Modifier.width(6.dp))
 
         if (!compact) Column(horizontalAlignment = Alignment.End) {
-            track.qualityBadge?.let { badge ->
+            if (track.isLosslessFormat || (detailed && track.qualityBadge != null)) {
+                val badge = if (detailed) track.qualityBadge.orEmpty() else if ((track.bitDepth ?: 0) >= 24 && (track.sampleRateHz ?: 0) > 48000) "Hi-Res" else "无损"
                 Text(
                     text = badge,
                     color = SaltTheme.colors.subText,
@@ -487,15 +494,24 @@ fun TrackRow(
         }
 
         if (onToggleStar != null) {
+            val pulse = remember { Animatable(1f) }
+            val scope = rememberCoroutineScope()
+            val reduced = com.helium.musicplayer.ui.theme.rememberReducedMotionEnabled()
             IconButton(
-                onClick = onToggleStar,
+                onClick = {
+                    if (!reduced) scope.launch {
+                        pulse.animateTo(1.24f, tween(90))
+                        pulse.animateTo(1f, spring(dampingRatio = 0.56f))
+                    }
+                    onToggleStar()
+                },
                 modifier = Modifier.size(32.dp)
             ) {
                 Icon(
                     imageVector = if (track.isStarred) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                     contentDescription = if (track.isStarred) "取消收藏" else "收藏",
                     tint = if (track.isStarred) Color(0xFFE53935) else SaltTheme.colors.subText.copy(alpha = 0.6f),
-                    modifier = Modifier.size(17.dp)
+                    modifier = Modifier.size(17.dp).graphicsLayer { scaleX = pulse.value; scaleY = pulse.value }
                 )
             }
         }
@@ -584,6 +600,7 @@ internal fun miniLyric(text: String?) = text?.trim()?.takeUnless { it.isBlank() 
 
 @Composable
 fun MiniPlayerBar(
+    backdrop: androidx.compose.ui.graphics.layer.GraphicsLayer?,
     accent: Color,
     onDragProgress: (Float) -> Unit = {},
     playbackState: PlaybackUiState,
@@ -649,14 +666,14 @@ fun MiniPlayerBar(
             androidx.compose.ui.graphics.Brush.verticalGradient(
                 colors = if (isDark) {
                     listOf(
-                        base.copy(alpha = 0.84f),
-                        tint.copy(alpha = 0.14f),
-                        base.copy(alpha = 0.88f)
+                        base,
+                        tint.copy(alpha = 0.14f).compositeOver(base),
+                        base
                     )
                 } else {
                     listOf(
-                        Color.White.copy(alpha = 0.86f),
-                        base.copy(alpha = 0.82f)
+                        Color.White,
+                        tint.copy(alpha = 0.06f).compositeOver(base)
                     )
                 }
             )
@@ -664,7 +681,7 @@ fun MiniPlayerBar(
 
         com.helium.musicplayer.core.model.MiniPlayerStyle.TRANSLUCENT -> {
             val base = SaltTheme.colors.subBackground
-            val alpha = if (isDark) 0.66f else 0.72f
+            val alpha = if (isDark) 0.93f else 0.95f
             androidx.compose.ui.graphics.Brush.verticalGradient(
                 listOf(base.copy(alpha = alpha), base.copy(alpha = alpha))
             )
@@ -674,8 +691,8 @@ fun MiniPlayerBar(
             val deepBase = Color(0xFF16161A)
             androidx.compose.ui.graphics.Brush.horizontalGradient(
                 colors = listOf(
-                    animatedGlowAccent.copy(alpha = 0.86f),
-                    deepBase.copy(alpha = 0.90f)
+                    animatedGlowAccent.copy(alpha = 0.36f).compositeOver(Color(0xFF202328)),
+                    deepBase.copy(alpha = 1f)
                 )
             )
         }
@@ -724,7 +741,7 @@ fun MiniPlayerBar(
                 spotShadowColor = if (useDarkGlowSurface) animatedGlowAccent else Color.Black
             }
             .clip(shape)
-            .background(containerBgBrush)
+            .then(if (backdrop == null) Modifier.background(containerBgBrush) else Modifier)
             .border(
                 width = if (style == com.helium.musicplayer.core.model.MiniPlayerStyle.FROSTED_GLASS) 0.8.dp else Dp.Hairline,
                 color = containerBorderColor,
@@ -754,6 +771,15 @@ fun MiniPlayerBar(
             }
             .clickable(onClick = onOpenNowPlaying)
     ) {
+        if (backdrop != null) {
+            // The content and floating bar share a bottom edge except for the dock and bar padding.
+            Box(Modifier.matchParentSize().blur(16.dp).drawBehind {
+                translate((size.width - backdrop.size.width) / 2f, size.height - backdrop.size.height - 8.dp.toPx()) {
+                    drawLayer(backdrop)
+                }
+            })
+            Box(Modifier.matchParentSize().background(SaltTheme.colors.subBackground.copy(alpha = 0.81f)))
+        }
         // Subtle frosted glass specular top highlight sheen
         if (style == com.helium.musicplayer.core.model.MiniPlayerStyle.FROSTED_GLASS) {
             Box(

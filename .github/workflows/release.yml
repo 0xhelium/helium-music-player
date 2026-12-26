@@ -80,7 +80,7 @@ jobs:
           mkdir -p release-assets
           cp app/build/outputs/apk/release/app-release.apk "release-assets/HeliumMusicPlayer-${TAG}-release.apk"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && -f "docs/releases/$TAG.md" ]]; then
+          if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ && -f "docs/releases/$TAG.md" ]]; then
             echo "notes=docs/releases/$TAG.md" >> "$GITHUB_OUTPUT"
           fi
           ls -lh release-assets

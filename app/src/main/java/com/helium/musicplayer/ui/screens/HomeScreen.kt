@@ -154,7 +154,7 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .background(SaltTheme.colors.background),
-            contentPadding = PaddingValues(bottom = 92.dp),
+            contentPadding = PaddingValues(bottom = com.helium.musicplayer.ui.LocalPlayerInset.current),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // 1. Top Header Bar with clickable Connection Status Pill & quick actions

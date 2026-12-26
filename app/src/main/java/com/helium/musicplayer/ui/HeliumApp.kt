@@ -31,6 +31,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -112,12 +116,15 @@ private enum class MainTab(val label: String, val icon: ImageVector) {
     PLAYLISTS("歌单", Icons.AutoMirrored.Rounded.QueueMusic)
 }
 
+internal val LocalPlayerInset = androidx.compose.runtime.compositionLocalOf { 16.dp }
+
 private sealed interface SubRoute {
     data object Search : SubRoute
     data object Settings : SubRoute
     data object OfflineCenter : SubRoute
     data object RecentPlays : SubRoute
     data object Stats : SubRoute
+    data class Tools(val backup: Boolean) : SubRoute
     class Bucket(val kind: Rediscovery, val songs: List<com.helium.musicplayer.core.model.Track>) : SubRoute
     data class AlbumDetail(val album: com.helium.musicplayer.core.model.Album) : SubRoute
     data class ArtistDetail(val artist: com.helium.musicplayer.core.model.Artist) : SubRoute
@@ -161,7 +168,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
     val mainPagerState = rememberPagerState(initialPage = 0, pageCount = { MainTab.entries.size })
     var subRouteStack by remember { mutableStateOf<List<SubRoute>>(emptyList()) }
     var locateRequest by remember { mutableStateOf(0) }
-    var showTools by remember { mutableStateOf(false) }
+    var currentSongVisible by remember { mutableStateOf(false) }
     var openingDrag by remember { mutableFloatStateOf(0f) }
     var requestQueue by remember { mutableStateOf(false) }
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
@@ -337,7 +344,19 @@ fun HeliumApp(viewModel: HeliumViewModel) {
             ) {
                 Box(modifier = Modifier.weight(1f)) {
                     val activeSubRoute = subRouteStack.lastOrNull()
+                    val density = androidx.compose.ui.platform.LocalDensity.current
+                    var barHeight by remember { mutableStateOf(0.dp) }
+                    val inset = if (playbackState.currentTrack != null) barHeight + 16.dp else 16.dp
+                    val backdrop = if (android.os.Build.VERSION.SDK_INT >= 31 && playbackState.currentTrack != null &&
+                        preferences.miniPlayerStyle == com.helium.musicplayer.core.model.MiniPlayerStyle.FROSTED_GLASS &&
+                        activeSubRoute !is SubRoute.Tools && activeSubRoute !is SubRoute.ServerEditor
+                    ) rememberGraphicsLayer() else null
+                    androidx.compose.runtime.CompositionLocalProvider(LocalPlayerInset provides inset) {
                     AnimatedContent(
+                        modifier = if (backdrop == null) Modifier else Modifier.drawWithContent {
+                            backdrop.record { this@drawWithContent.drawContent() }
+                            drawLayer(backdrop)
+                        },
                         targetState = activeSubRoute,
                         transitionSpec = {
                             val enteringSub = targetState != null && initialState == null
@@ -429,6 +448,9 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     }
                                 )
 
+                                is SubRoute.Tools -> com.helium.musicplayer.ui.components.ListeningTools(
+                                    viewModel, preferences.smartRules, route.backup, { showAiPlaylistSheet = true }, { popRoute() }
+                                )
                                 SubRoute.Stats -> com.helium.musicplayer.ui.screens.ListeningStatsScreen(
                                     dashboard = homeDashboardState,
                                     aiInsightState = aiInsightState,
@@ -529,6 +551,8 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     onMoveHomeSection = { from, to -> viewModel.moveHomeSection(from, to) },
                                     onToggleHomeSectionVisible = { viewModel.toggleHomeSectionVisible(it) },
                                     onResetHomeLayout = { viewModel.resetHomeLayout() },
+                                    onLyricAppearance = viewModel::setLyricAppearance,
+                                    onDetailedRows = viewModel::setDetailedRows,
                                     onToggleLyricAlignmentLeft = { viewModel.setLyricAlignmentLeft(it) },
                                     onToggleMiniPlayerLyrics = { viewModel.setMiniPlayerLyricsEnabled(it) },
                                     onUpdateMetadataEnrich = { en, cov, lyr, art, lrc, itu, mb, dz, wk, customLrc, lfm ->
@@ -566,6 +590,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                 )
 
                                 is SubRoute.AlbumDetail -> AlbumDetailScreen(
+                                    onArtist = { pushRoute(SubRoute.ArtistDetail(viewModel.openArtistForTrack(it))) },
                                     state = albumDetail,
                                     currentTrackId = playbackState.currentTrack?.id,
                                     isPlaying = playbackState.isPlaying,
@@ -723,6 +748,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
 
                                     MainTab.LIBRARY -> LibraryScreen(
                                         locateRequest = locateRequest,
+                                        onVisibleSong = { currentSongVisible = it },
                                         preferences = preferences,
                                         libraryState = libraryState,
                                         artistAvatarMap = artistAvatarMap,
@@ -774,7 +800,10 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     MainTab.PLAYLISTS -> PlaylistsTabScreen(
                                         playlists = libraryState.playlists,
                                         writableSources = viewModel.getWritablePlaylistSources(),
-                                        onTools = { showTools = true },
+                                        onTools = { pushRoute(SubRoute.Tools(false)) },
+                                        onBackup = { pushRoute(SubRoute.Tools(true)) },
+                                        rules = preferences.smartRules,
+                                        onRule = { viewModel.playRule(it) },
                                         activeMixKind = activeMixKind,
                                         isPlaying = playbackState.isPlaying,
                                         hasActiveTrack = playbackState.currentTrack != null,
@@ -793,6 +822,8 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                         }
                     }
 
+                    }
+
                     // Floating MiniPlayerBar + Actionable Playback Error / Recovery Strip
                     Column(
                         modifier = Modifier
@@ -801,7 +832,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                             .padding(bottom = 2.dp)
                     ) {
                         // Stack above the actual bar and recovery strip, including when mini lyrics are visible.
-                        if (subRouteStack.isEmpty() && mainPagerState.currentPage == MainTab.LIBRARY.ordinal &&
+                        if (!currentSongVisible && subRouteStack.isEmpty() && mainPagerState.currentPage == MainTab.LIBRARY.ordinal &&
                             playbackState.currentTrack != null &&
                             (libraryState.selectedTab == LibraryTab.TRACKS || libraryState.selectedTab == LibraryTab.STARRED)
                         ) {
@@ -866,7 +897,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                         }
 
                         androidx.compose.animation.AnimatedVisibility(
-                            visible = playbackState.currentTrack != null && subRouteStack.lastOrNull() !is SubRoute.ServerEditor,
+                            visible = playbackState.currentTrack != null && subRouteStack.lastOrNull() !is SubRoute.ServerEditor && subRouteStack.lastOrNull() !is SubRoute.Tools,
                             enter = slideInVertically(
                                 animationSpec = MotionTokens.pageOffsetSpring,
                                 initialOffsetY = { it / 2 }
@@ -877,6 +908,8 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                             ) + fadeOut(tween(140))
                         ) {
                             MiniPlayerBar(
+                                backdrop = backdrop,
+                                modifier = Modifier.onSizeChanged { barHeight = with(density) { it.height.toDp() } },
                                 accent = playbackAccent,
                                 onDragProgress = { openingDrag = if (reducedMotion) 0f else it },
                                 playbackState = playbackState,
@@ -1000,11 +1033,14 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                     alpha = (fraction * 6).coerceIn(0f, 1f)
                 }) {
                 NowPlayingScreen(
+                    onAddToPlaylist = { playlistPickerTrack = it },
+                    onDownload = viewModel::downloadTrack,
                     openQueue = requestQueue,
                     onQueueOpened = { requestQueue = false },
                     playbackState = playbackState,
                     dynamicBackgroundEnabled = preferences.dynamicPlayerBackground,
                     coverStyle = preferences.playerCoverStyle,
+                    lyricAppearance = preferences.lyricAppearance,
                     lyricAlignmentLeft = preferences.lyricAlignmentLeft,
                     metadataEnrichEnabled = preferences.metadataEnrichEnabled,
                     onSelectCoverStyle = { viewModel.setPlayerCoverStyle(it) },
@@ -1088,13 +1124,6 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                     }
                 )
                 }
-            }
-
-            if (showTools) com.helium.musicplayer.ui.components.ListeningTools(viewModel, preferences.smartRules, onPrompt = {
-                showTools = false
-                showAiPlaylistSheet = true
-            }) {
-                showTools = false
             }
 
             // Crisp subtle-corner floating toast banner

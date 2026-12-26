@@ -193,6 +193,8 @@ fun SettingsScreen(
     onMoveHomeSection: (fromIndex: Int, toIndex: Int) -> Unit = { _, _ -> },
     onToggleHomeSectionVisible: (HomeSectionKind) -> Unit = {},
     onResetHomeLayout: () -> Unit = {},
+    onLyricAppearance: (com.helium.musicplayer.data.LyricAppearance) -> Unit,
+    onDetailedRows: (Boolean) -> Unit,
     onToggleLyricAlignmentLeft: (Boolean) -> Unit,
     onToggleMiniPlayerLyrics: (Boolean) -> Unit = {},
     onUpdateMetadataEnrich: (
@@ -1137,8 +1139,29 @@ fun SettingsScreen(
                                 state = preferences.lyricAlignmentLeft,
                                 onChange = onToggleLyricAlignmentLeft,
                                 text = "歌词居左大字呼吸排版",
-                                sub = "开启后采用 Apple Music 风格居左大字排版，关闭为居中排版"
+                                sub = "关闭后居中显示"
                             )
+                            val appearance = preferences.lyricAppearance
+                            ItemSwitcher(state = appearance.bold, onChange = { onLyricAppearance(appearance.copy(bold = it)) },
+                                text = "当前歌词加粗", sub = "适用于歌词聚焦和完整歌词")
+                            ItemSwitcher(state = appearance.preview, onChange = { onLyricAppearance(appearance.copy(preview = it)) },
+                                text = "封面下方显示歌词", sub = "经典、黑胶与 CD 模式显示当前行")
+                            ItemSwitcher(state = preferences.detailedRows, onChange = onDetailedRows,
+                                text = "详细歌曲列表", sub = "曲库中显示来源、音频格式和码率")
+                            listOf("歌词字号" to appearance.size, "歌词间距" to appearance.gap).forEachIndexed { i, (label, value) ->
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(label, modifier = Modifier.weight(1f))
+                                    listOf(-2, 2).forEach { offset ->
+                                        if (offset > 0) Text(value.toString())
+                                        androidx.compose.material3.TextButton({
+                                            onLyricAppearance(if (i == 0) appearance.copy(size = value + offset)
+                                                else appearance.copy(gap = value + offset))
+                                        }, enabled = value + offset in (if (i == 0) 14..28 else 8..24)) {
+                                            Text(if (offset > 0) "＋" else "－")
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 

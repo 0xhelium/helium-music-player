@@ -17,7 +17,7 @@ enum class PlayerCoverStyle(val label: String, val subtitle: String) {
     VINYL("黑胶唱片", "旋转黑胶沟槽 + 联动金属唱臂"),
     IMMERSIVE("沉浸全屏", "全幅背景封面 + 底部迷你歌词"),
     CD_CASE("实体 CD 盒", "透明书脊 + 侧出旋转光盘"),
-    LYRICS_FIRST("歌词优先", "顶部小封面 + 大幅羽化歌词")
+    LYRICS_FIRST("歌词聚焦", "逐行跟唱，点击歌词跳转")
 }
 
 @Serializable
@@ -172,6 +172,9 @@ data class Track(
     val lastPlayedMs: Long? = null,
     val createdMs: Long? = null
 ) {
+    val isLosslessFormat: Boolean
+        get() = suffix?.lowercase() in losslessFormats
+
     val displayTitle: String
         get() {
             val prefix = artist.trim()
@@ -354,3 +357,5 @@ data class SavedPlaybackSnapshot(
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF
 )
+
+private val losslessFormats = setOf("flac", "alac", "wav", "ape", "dsf", "dff", "aiff")
