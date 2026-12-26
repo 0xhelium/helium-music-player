@@ -178,7 +178,7 @@ class MetadataEnrichmentService(
     private val appContext: android.content.Context? = null
 ) {
     companion object {
-        private const val USER_AGENT = "HeliumMusicPlayer/1.3 (https://github.com/0xhelium/helium-music-player)"
+        private const val USER_AGENT = "HeliumMusicPlayer/1.3.1 (https://github.com/0xhelium/helium-music-player)"
         const val MANUAL_SOURCE_NAME = "手动替换"
 
         /**
