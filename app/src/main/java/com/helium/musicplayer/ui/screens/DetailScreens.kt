@@ -1,5 +1,8 @@
 package com.helium.musicplayer.ui.screens
 
+import com.helium.musicplayer.ui.theme.musicSurface
+import com.helium.musicplayer.ui.theme.sharedArtwork
+
 import androidx.compose.foundation.background
 import com.helium.musicplayer.data.onDevice
 import androidx.compose.ui.graphics.graphicsLayer
@@ -81,6 +84,7 @@ import com.moriafly.salt.ui.UnstableSaltUiApi
 @OptIn(UnstableSaltUiApi::class)
 @Composable
 fun AlbumDetailScreen(
+    listened: Set<String>,
     onArtist: (Track) -> Unit,
     state: AlbumDetailUiState,
     currentTrackId: String?,
@@ -104,12 +108,20 @@ fun AlbumDetailScreen(
     modifier: Modifier = Modifier
 ) {
     val album = state.album
+    var zoom by remember(album?.id) { mutableStateOf(false) }
+    if (zoom && album != null) androidx.compose.ui.window.Dialog({ zoom = false },
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize().background(Color.Black).clickable { zoom = false }, contentAlignment = Alignment.Center) {
+            CoverArt(album.coverArtUrl, album.title, Modifier.fillMaxWidth().aspectRatio(1f), cornerRadius = 0.dp)
+        }
+    }
+    val multiDisc = remember(state.tracks) { state.tracks.map { it.discNumber ?: 1 }.distinct().size > 1 }
     val listState = rememberLazyListState()
     val collapsed by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(SaltTheme.colors.background)
+            .musicSurface()
     ) {
         TitleBar(
             onBack = onBack,
@@ -145,7 +157,7 @@ fun AlbumDetailScreen(
                                 contentDescription = album.title,
                                 cornerRadius = LocalHeliumCorners.current.medium,
                                 isAlbumPlaceholder = true,
-                                modifier = Modifier.size(96.dp)
+                                modifier = Modifier.size(106.dp).sharedArtwork("album:${album.id}").clickable { zoom = true }
                             )
                             Spacer(modifier = Modifier.width(14.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -226,7 +238,22 @@ fun AlbumDetailScreen(
                 }
             }
 
+            if (state.tracks.isNotEmpty()) item {
+                val unheard = state.tracks.filter { it.playCount == 0 && (it.lastPlayedMs ?: 0L) == 0L && it.id !in listened }
+                val count = state.tracks.size - unheard.size
+                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("已听 $count / ${state.tracks.size} 首", Modifier.weight(1f), fontSize = 13.sp)
+                        if (unheard.isNotEmpty()) Text("播放未听 · ${unheard.size}", Modifier.clickable { onPlayTracks(unheard,0) }.padding(8.dp),
+                            color = SaltTheme.colors.highlight, fontSize = 13.sp)
+                    }
+                    androidx.compose.material3.LinearProgressIndicator(progress = { count.toFloat()/state.tracks.size },
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp), color = SaltTheme.colors.highlight, trackColor = SaltTheme.colors.stroke)
+                }
+            }
             itemsIndexed(state.tracks, key = { _, t -> t.id }) { index, track ->
+                if (multiDisc && (index == 0 || (state.tracks[index-1].discNumber ?: 1) != (track.discNumber ?: 1)))
+                    Text("CD ${track.discNumber ?: 1}", Modifier.padding(16.dp), fontWeight = FontWeight.Bold)
                 Column(
                     modifier = Modifier
                         .padding(horizontal = 12.dp)
@@ -316,7 +343,7 @@ fun ArtistDetailScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(SaltTheme.colors.background)
+            .musicSurface()
     ) {
         TitleBar(
             onBack = onBack,
@@ -365,7 +392,8 @@ fun ArtistDetailScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                         .clip(corners.cardShape)
-                        .background(SaltTheme.colors.subBackground)
+                        .background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(
+                            com.helium.musicplayer.ui.theme.LocalTint.current.copy(alpha=.17f), SaltTheme.colors.subBackground)))
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -376,8 +404,8 @@ fun ArtistDetailScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(64.dp)
-                                .clip(corners.cardShape)
+                                .size(72.dp).sharedArtwork("artist:${artist.id}")
+                                .clip(androidx.compose.foundation.shape.CircleShape)
                                 .clickable { showAvatarPicker = true }
                         ) {
                             CoverArt(
@@ -385,7 +413,7 @@ fun ArtistDetailScreen(
                                 cacheKey = avatarUrl?.let { "artist_detail:${artist.name.trim().lowercase()}:$it" },
                                 contentDescription = artist.name,
                                 cornerRadius = corners.medium,
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier.fillMaxSize().clip(androidx.compose.foundation.shape.CircleShape)
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
@@ -423,8 +451,14 @@ fun ArtistDetailScreen(
         Row(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(0.30f)) {
-                Text("专辑 · ${state.albums.size}", fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(vertical = 12.dp))
+                var newest by remember(artist.id) { mutableStateOf<Boolean?>(null) }
+                val albums = remember(state.albums, newest) { when(newest) {
+                    true -> state.albums.sortedByDescending { it.year }
+                    false -> state.albums.sortedBy { it.year ?: Int.MAX_VALUE }
+                    null -> state.albums
+                } }
+                Text("专辑 ${albums.size} " + when(newest) { null -> "⇅"; true -> "↓"; false -> "↑" }, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { newest = newest != true }.padding(vertical = 12.dp))
                 LazyColumn(contentPadding = PaddingValues(bottom = com.helium.musicplayer.ui.LocalPlayerInset.current),
                     verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     item {
@@ -433,11 +467,11 @@ fun ArtistDetailScreen(
                             modifier = Modifier.fillMaxWidth().clip(LocalHeliumCorners.current.cardShape)
                                 .background(SaltTheme.colors.subBackground).clickable { onSelectAlbum(null) }.padding(10.dp))
                     }
-                    items(state.albums, key = { it.id }) { album ->
+                    items(albums, key = { it.id }) { album ->
                         val active = album.id == selected?.id
                         Column(Modifier.fillMaxWidth().clip(LocalHeliumCorners.current.cardShape)
                             .background(if (active) SaltTheme.colors.highlight.copy(alpha = 0.14f) else SaltTheme.colors.subBackground)
-                            .clickable { onSelectAlbum(album) }.padding(8.dp),
+                            .clickable { if (active) onOpenAlbum(album) else onSelectAlbum(album) }.padding(8.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             CoverArt(url = album.coverArtUrl, contentDescription = album.title,
                                 cornerRadius = LocalHeliumCorners.current.small, isAlbumPlaceholder = true,
@@ -805,7 +839,7 @@ fun PlaylistDetailScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(SaltTheme.colors.background)
+            .musicSurface()
     ) {
         TitleBar(
             onBack = onBack,

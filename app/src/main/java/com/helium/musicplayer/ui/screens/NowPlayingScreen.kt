@@ -370,6 +370,7 @@ fun NowPlayingScreen(
         }
     }
 
+    val minimal = coverStyle == PlayerCoverStyle.MINIMAL
     val isImmersivePortrait = !isLandscape && coverStyle == PlayerCoverStyle.IMMERSIVE && track != null
     val immersiveCanvas by animateColorAsState(
         if (dynamicBackgroundEnabled) androidx.compose.ui.graphics.lerp(Color(0xFF090A0D), extractedMid ?: defaultAccent, 0.16f)
@@ -618,7 +619,7 @@ fun NowPlayingScreen(
                 ) {
                     if (track != null && isImmersivePortrait) {
                         Text("正在播放", color = Color.White, fontSize = 13.sp)
-                    } else if (track != null) {
+                    } else if (track != null && !minimal) {
                         SourceChipBadge(
                             sourceType = track.sourceType,
                             label = if (track.isDownloadedOffline) "${track.sourceName} · 离线"
@@ -1007,7 +1008,15 @@ fun NowPlayingScreen(
                 }
             }
 
-            // Interactive Waveform Seek Bar with floating lyric preview & slide-up cancel
+            if (minimal) {
+                var seeking by remember(track.id) { mutableStateOf<Float?>(null) }
+                val duration = playbackState.durationMs.coerceAtLeast(1L)
+                androidx.compose.material3.Slider(value = seeking ?: (playbackState.positionMs.toFloat() / duration).coerceIn(0f,1f),
+                    onValueChange = { seeking = it }, onValueChangeFinished = {
+                        seeking?.let { onSeekTo((it * duration).toLong()) }; seeking = null
+                    }, colors = androidx.compose.material3.SliderDefaults.colors(thumbColor = fgPrimary,
+                        activeTrackColor = fgPrimary, inactiveTrackColor = fgSecondary.copy(alpha = .22f)))
+            } else
             com.helium.musicplayer.ui.components.WaveformSeekBar(
                 trackId = track.id,
                 positionMs = playbackState.positionMs,

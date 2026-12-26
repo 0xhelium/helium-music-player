@@ -1,5 +1,7 @@
 package com.helium.musicplayer.ui.screens
 
+import com.helium.musicplayer.ui.theme.musicSurface
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -95,6 +97,7 @@ internal fun ListeningPreview(stats: ListeningStatsSummary, open: () -> Unit) {
 
 @Composable
 internal fun ListeningStatsScreen(
+    plays: List<com.helium.musicplayer.data.db.PlayHistoryEntity>,
     dashboard: HomeDashboardUiState,
     aiInsightState: com.helium.musicplayer.ui.AiInsightUiState,
     hasDeepSeekConfigured: Boolean,
@@ -104,7 +107,7 @@ internal fun ListeningStatsScreen(
     onOpenSettings: () -> Unit,
     onBack: () -> Unit
 ) {
-    Column(Modifier.fillMaxSize().background(SaltTheme.colors.background)) {
+    Column(Modifier.fillMaxSize().musicSurface()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = SaltTheme.colors.text) }
             Text("听歌足迹", fontSize = 20.sp, fontWeight = FontWeight.Bold)
@@ -114,6 +117,25 @@ internal fun ListeningStatsScreen(
                 ListeningStatsCard(dashboard.stats, dashboard.statsWindowDays, aiInsightState, hasDeepSeekConfigured,
                     onSelectWindow, onGenerateAiInsight, onOpenMonthlyReport, onOpenSettings)
             }
+            val recent = plays.filter { it.playedAtMs >= System.currentTimeMillis() - dashboard.statsWindowDays * 86400000L }
+            if (recent.isNotEmpty()) item {
+                val groups = listOf("常听歌手" to recent.map { it.artist }, "常听单曲" to recent.map { it.title + " · " + it.artist },
+                    "音乐来源" to recent.map { it.sourceName })
+                groups.forEach { (title, names) ->
+                    Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+                        Text(title, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        names.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(5).forEachIndexed { i,entry ->
+                            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                                Text("0${i+1}    ", color = SaltTheme.colors.highlight)
+                                Text(entry.key, Modifier.weight(1f), maxLines = 1)
+                                Text("${entry.value} 次", color = SaltTheme.colors.subText)
+                            }
+                        }
+                    }
+                }
+                Text("按近 ${dashboard.statsWindowDays} 天记录统计，最多取最近 2000 条", fontSize = 12.sp, color = SaltTheme.colors.subText)
+            }
+
         }
     }
 }
@@ -176,7 +198,7 @@ private fun ListeningStatsCard(
             Row(
                 modifier = Modifier
                     .clip(smallShape)
-                    .background(SaltTheme.colors.background)
+                    .musicSurface()
                     .border(Dp.Hairline, SaltTheme.colors.stroke, smallShape)
                     .padding(2.dp)
             ) {
@@ -439,7 +461,7 @@ private fun ListeningStatsCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(smallShape)
-                .background(SaltTheme.colors.background)
+                .musicSurface()
                 .padding(horizontal = 10.dp, vertical = 9.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {

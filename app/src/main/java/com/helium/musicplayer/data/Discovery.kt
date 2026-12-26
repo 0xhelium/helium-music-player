@@ -26,7 +26,9 @@ data class SmartRule(
     val offlineOnly: Boolean = false,
     val lossless: Boolean = false,
     val order: SmartOrder = SmartOrder.RANDOM,
-    val limit: Int = 0
+    val limit: Int = 0,
+    val matchAny: Boolean = false,
+    val source: String = ""
 ) {
     val needsHistory get() = unheard || dormantDays > 0 || minPlays > 0 || order == SmartOrder.PLAYS
 
@@ -52,17 +54,22 @@ data class SmartRule(
         val excluded = exclude.terms()
         val matches = tracks.filter { song ->
             val played = maxOf(last[song.id] ?: 0, song.lastPlayedMs ?: 0)
-            (!favorites || song.isStarred) &&
-                (!offlineOnly || song.isDownloadedOffline || song.sourceType == SourceType.LOCAL) &&
-                (!lossless || song.isLosslessFormat) &&
-                (yearFrom == 0 || (song.year ?: 0) >= yearFrom) &&
-                (yearTo == 0 || (song.year ?: Int.MAX_VALUE) <= yearTo) &&
-                plays(song) >= minPlays &&
-                (!unheard || (played == 0L && plays(song) == 0)) &&
-                (dormantDays == 0 || played in 1L..(now - dormantDays * 86_400_000L)) &&
-                song.artist.matchesAny(artists) && song.genre.orEmpty().matchesAny(genres) &&
-                song.title.matchesAny(titles) && song.album.matchesAny(albums) &&
-                (excluded.isEmpty() || !"${song.title} ${song.artist} ${song.album}".matchesAny(excluded))
+            if (excluded.isNotEmpty() && "${song.title} ${song.artist} ${song.album}".matchesAny(excluded)) return@filter false
+            if (source.isNotBlank() && source != song.sourceId) return@filter false
+            val conditions = buildList {
+                if (favorites) add(song.isStarred)
+                if (offlineOnly) add(song.isDownloadedOffline || song.sourceType == SourceType.LOCAL)
+                if (lossless) add(song.isLosslessFormat)
+                if (yearFrom > 0 || yearTo > 0) add(song.year != null && song.year >= yearFrom && (yearTo == 0 || song.year <= yearTo))
+                if (minPlays > 0) add(plays(song) >= minPlays)
+                if (unheard) add(played == 0L && plays(song) == 0)
+                if (dormantDays > 0) add(played in 1L..(now - dormantDays * 86_400_000L))
+                if (artists.isNotEmpty()) add(song.artist.matchesAny(artists))
+                if (genres.isNotEmpty()) add(song.genre.orEmpty().matchesAny(genres))
+                if (titles.isNotEmpty()) add(song.title.matchesAny(titles))
+                if (albums.isNotEmpty()) add(song.album.matchesAny(albums))
+            }
+            conditions.isEmpty() || if (matchAny) conditions.any { it } else conditions.all { it }
         }
         return when (order) {
             SmartOrder.RANDOM -> matches.shuffled()

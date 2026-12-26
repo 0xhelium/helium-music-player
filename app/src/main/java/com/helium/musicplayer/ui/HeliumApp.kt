@@ -1,3 +1,4 @@
+@file:OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
 package com.helium.musicplayer.ui
 
 import android.Manifest
@@ -330,12 +331,34 @@ fun HeliumApp(viewModel: HeliumViewModel) {
         label = "backdropAlpha"
     )
 
+    val song = playbackState.currentTrack
+    val songColor = com.helium.musicplayer.ui.components.artworkAccent(song?.coverArtUrl,
+        song?.coverArtKey?.let { "cover:${song.sourceId}:$it" })
+    val art = if (preferences.visuals.mode == 0) null else when (val route = subRouteStack.lastOrNull()) {
+        is SubRoute.AlbumDetail -> route.album.coverArtUrl
+        is SubRoute.ArtistDetail -> artistDetail.enrichment?.avatarUrl ?: route.artist.coverArtUrl
+        is SubRoute.PlaylistDetail -> route.playlist.coverArtUrl
+        else -> null
+    }
+    val detailColor = com.helium.musicplayer.ui.components.artworkAccent(art, null)
+    val fused = preferences.visuals.fused && subRouteStack.isEmpty()
     HeliumTheme(
+        visuals = preferences.visuals, tint = detailColor ?: songColor,
         themeMode = preferences.themeMode,
         colorTheme = preferences.colorTheme,
         cornerStyle = preferences.cornerStyle
     ) {
-        val playbackAccent = com.helium.musicplayer.ui.components.rememberPlaybackAccent(playbackState.currentTrack)
+        val playbackAccent = songColor ?: SaltTheme.colors.highlight
+        val darkPage = SaltTheme.configs.isDarkTheme
+        LaunchedEffect(darkPage, showNowPlaying) {
+            val win = (context as? android.app.Activity)?.window
+            if (win != null && !showNowPlaying) {
+                androidx.core.view.WindowCompat.getInsetsController(win, win.decorView).apply {
+                    isAppearanceLightStatusBars = !darkPage
+                    isAppearanceLightNavigationBars = !darkPage
+                }
+            }
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -357,11 +380,13 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                     val density = androidx.compose.ui.platform.LocalDensity.current
                     var barHeight by remember { mutableStateOf(0.dp) }
                     val inset = if (playbackState.currentTrack != null) barHeight + 16.dp else 16.dp
-                    val backdrop = if (android.os.Build.VERSION.SDK_INT >= 31 && playbackState.currentTrack != null &&
+                    val backdrop = if (!fused && android.os.Build.VERSION.SDK_INT >= 31 && playbackState.currentTrack != null &&
                         preferences.miniPlayerStyle == com.helium.musicplayer.core.model.MiniPlayerStyle.FROSTED_GLASS &&
                         activeSubRoute !is SubRoute.Tools && activeSubRoute !is SubRoute.ServerEditor
                     ) rememberGraphicsLayer() else null
                     androidx.compose.runtime.CompositionLocalProvider(LocalPlayerInset provides inset) {
+                    androidx.compose.animation.SharedTransitionLayout(Modifier.fillMaxSize()) {
+                    val shared = this
                     AnimatedContent(
                         modifier = if (backdrop == null) Modifier else Modifier.drawWithContent {
                             backdrop.record { this@drawWithContent.drawContent() }
@@ -397,6 +422,8 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                         },
                         label = "subRouteTransition"
                     ) { route ->
+                        androidx.compose.runtime.CompositionLocalProvider(com.helium.musicplayer.ui.theme.LocalArtwork provides
+                            if (reducedMotion) null else (shared to this)) {
                         if (route != null) {
                             when (route) {
                                 is SubRoute.Bucket -> {
@@ -419,6 +446,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     )
                                 }
                                 SubRoute.Search -> SearchScreen(
+                                    plays = recentPlayHistory,
                                     state = searchState,
                                     searchHistory = preferences.searchHistory,
                                     pinnedHistory = preferences.pinnedSearchHistory,
@@ -462,6 +490,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     viewModel, preferences.smartRules, route.backup, { showAiPlaylistSheet = true }, { popRoute() }
                                 )
                                 SubRoute.Stats -> com.helium.musicplayer.ui.screens.ListeningStatsScreen(
+                                    plays = recentPlayHistory,
                                     dashboard = homeDashboardState,
                                     aiInsightState = aiInsightState,
                                     hasDeepSeekConfigured = preferences.hasDeepSeekConfigured,
@@ -545,6 +574,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     onSelectLocalMinDurationSec = { viewModel.setLocalMinDurationSec(it) },
                                     onSelectThemeMode = { viewModel.setThemeMode(it) },
                                     onSelectColorTheme = { viewModel.setColorTheme(it) },
+                                    onVisuals = viewModel::setVisuals,
                                     onSelectCornerStyle = { viewModel.setCornerStyle(it) },
                                     onSelectCoverStyle = { viewModel.setPlayerCoverStyle(it) },
                                     onSelectMiniPlayerStyle = { viewModel.setMiniPlayerStyle(it) },
@@ -600,6 +630,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                 )
 
                                 is SubRoute.AlbumDetail -> AlbumDetailScreen(
+                                    listened = remember(recentPlayHistory) { recentPlayHistory.map { it.trackId }.toSet() },
                                     onArtist = { pushRoute(SubRoute.ArtistDetail(viewModel.openArtistForTrack(it))) },
                                     state = albumDetail,
                                     currentTrackId = playbackState.currentTrack?.id,
@@ -710,6 +741,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                             ) { page ->
                                 when (MainTab.entries[page]) {
                                     MainTab.HOME -> HomeScreen(
+                                        history = recentPlayHistory, cachedIds = cachedTrackIds,
                                         playerCard = {
                                             com.helium.musicplayer.ui.screens.HomePlayerCard(
                                                 state = playbackState, accent = playbackAccent,
@@ -819,6 +851,8 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     )
 
                                     MainTab.PLAYLISTS -> PlaylistsTabScreen(
+                                        rows = rows,
+                                        songs = libraryState.tracks,
                                         playlists = lists,
                                         pinned = rows.filter { it.pinned }.map { it.id }.toSet(),
                                         pin = { p -> viewModel.changeLocal(p) { it.copy(pinned = !it.pinned) } },
@@ -855,12 +889,14 @@ fun HeliumApp(viewModel: HeliumViewModel) {
 
                     }
 
+                    }
+                    }
                     // Floating MiniPlayerBar + Actionable Playback Error / Recovery Strip
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .padding(bottom = 2.dp)
+                            .padding(bottom = if (fused) 0.dp else 2.dp)
                     ) {
                         // Stack above the actual bar and recovery strip, including when mini lyrics are visible.
                         if (!currentSongVisible && subRouteStack.isEmpty() && mainPagerState.currentPage == MainTab.LIBRARY.ordinal &&
@@ -939,6 +975,8 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                             ) + fadeOut(tween(140))
                         ) {
                             MiniPlayerBar(
+                                fused = fused,
+                                openQueue = { requestQueue = true; dismissedNowPlayingByGesture = false; showNowPlaying = true },
                                 backdrop = backdrop,
                                 modifier = Modifier.onSizeChanged { barHeight = with(density) { it.height.toDp() } },
                                 accent = playbackAccent,
@@ -966,7 +1004,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                     exit = fadeOut(tween(120))
                 ) {
                     val corners = LocalHeliumCorners.current
-                    val dockShape = when (corners.style) {
+                    val dockShape = if (fused) RoundedCornerShape(0.dp) else when (corners.style) {
                         com.helium.musicplayer.core.model.CornerStyle.SOFT_PILL -> RoundedCornerShape(28.dp)
                         com.helium.musicplayer.core.model.CornerStyle.STANDARD -> RoundedCornerShape(16.dp)
                         com.helium.musicplayer.core.model.CornerStyle.SUBTLE -> RoundedCornerShape(8.dp)
@@ -983,10 +1021,10 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                     BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 12.dp, end = 12.dp, bottom = 8.dp, top = 2.dp)
+                            .then(if (fused) Modifier else Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp, top = 2.dp))
                             .clip(dockShape)
                             .background(SaltTheme.colors.subBackground)
-                            .border(Dp.Hairline, SaltTheme.colors.stroke, dockShape)
+                            .then(if (fused) Modifier else Modifier.border(Dp.Hairline, SaltTheme.colors.stroke, dockShape))
                             .padding(4.dp)
                     ) {
                         val gap = 4.dp

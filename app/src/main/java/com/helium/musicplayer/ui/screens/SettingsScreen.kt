@@ -1,5 +1,7 @@
 package com.helium.musicplayer.ui.screens
 
+import com.helium.musicplayer.ui.theme.musicSurface
+
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -75,6 +77,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -176,6 +181,7 @@ fun SettingsScreen(
     onUpdateLocalExcludedFolders: (List<String>) -> Unit = {},
     onSelectLocalMinDurationSec: (Int) -> Unit = {},
     onSelectThemeMode: (ThemeMode) -> Unit,
+    onVisuals: (com.helium.musicplayer.data.Visuals) -> Unit,
     onSelectColorTheme: (AppColorTheme) -> Unit,
     onSelectCornerStyle: (CornerStyle) -> Unit = {},
     onSelectCoverStyle: (PlayerCoverStyle) -> Unit = {},
@@ -332,7 +338,7 @@ fun SettingsScreen(
         },
         modifier = modifier
             .fillMaxSize()
-            .background(SaltTheme.colors.background),
+            .musicSurface(),
         label = "settingsLevelTransition"
     ) { page ->
         if (page == null) {
@@ -987,6 +993,31 @@ fun SettingsScreen(
                     }
 
                     SettingsSubPage.APPEARANCE -> {
+                        ItemOuterTitle(text = "音乐氛围")
+                        val v = preferences.visuals
+                        RoundedColumn {
+                            Column(Modifier.fillMaxWidth().musicSurface().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Helium Music", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                                Text(if (v.fused) "融合底栏 · 播放与队列" else "悬浮播放栏 · " + preferences.miniPlayerStyle.label,
+                                    color = SaltTheme.colors.highlight)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf("经典", "柔和取色", "沉浸取色").forEachIndexed { i,label ->
+                                        com.helium.musicplayer.ui.components.FilterPill(label, v.mode == i, { onVisuals(v.copy(mode = i)) },Modifier.weight(1f))
+                                    }
+                                }
+                                if (v.mode != 0) {
+                                    Text("跟随封面取色，柔和使用浅色，沉浸使用深色。经典模式使用下方明暗设置。", color = SaltTheme.colors.subText, fontSize = 12.sp)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        listOf("轻染", "适中", "浓郁").forEachIndexed { i,label ->
+                                            com.helium.musicplayer.ui.components.FilterPill(label, v.strength == i+1, { onVisuals(v.copy(strength = i+1)) },Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+                            }
+                            if (v.mode != 0) ItemSwitcher(state = v.gradient, onChange = { onVisuals(v.copy(gradient = it)) }, text = "渐变背景")
+                            ItemSwitcher(state = v.fused, onChange = { onVisuals(v.copy(fused = it)) }, text = "融合式底栏")
+                            ItemSwitcher(state = v.swipe, onChange = { onVisuals(v.copy(swipe = it)) }, text = "曲库左滑加入歌单")
+                        }
                         ItemOuterTitle(text = "圆角与形态风格")
                         RoundedColumn {
                             Column(
@@ -1142,6 +1173,14 @@ fun SettingsScreen(
                                 sub = "关闭后居中显示"
                             )
                             val appearance = preferences.lyricAppearance
+                            Column(Modifier.fillMaxWidth().musicSurface().padding(16.dp),
+                                horizontalAlignment = if (preferences.lyricAlignmentLeft) Alignment.Start else Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(appearance.gap.dp)) {
+                                Text("歌词预览", fontSize = 12.sp, color = SaltTheme.colors.subText)
+                                Text("听见此刻", fontSize = appearance.size.sp,
+                                    fontWeight = if (appearance.bold) FontWeight.Bold else FontWeight.Normal, color = SaltTheme.colors.highlight)
+                                Text("下一行歌词", fontSize = (appearance.size - 3).sp, color = SaltTheme.colors.subText)
+                            }
                             ItemSwitcher(state = appearance.bold, onChange = { onLyricAppearance(appearance.copy(bold = it)) },
                                 text = "当前歌词加粗", sub = "适用于歌词聚焦和完整歌词")
                             ItemSwitcher(state = appearance.preview, onChange = { onLyricAppearance(appearance.copy(preview = it)) },
@@ -1166,13 +1205,24 @@ fun SettingsScreen(
                     }
 
                     SettingsSubPage.HOME_LAYOUT -> {
-                        ItemOuterTitle(text = "首页板块顺序与显隐")
+                        ItemOuterTitle(text = "长按拖动调整顺序 · 顶部卡片固定")
                         RoundedColumn {
                             preferences.homeSectionOrder.forEachIndexed { idx, section ->
                                 val isVisible = section !in preferences.hiddenHomeSections
+                                var drag by remember(section) { mutableStateOf(0f) }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .graphicsLayer { translationY = drag; alpha = if (drag == 0f) 1f else .8f }
+                                        .pointerInput(section,idx,preferences.homeSectionOrder) {
+                                            if (idx > 0) detectDragGesturesAfterLongPress(
+                                                onDragCancel = { drag = 0f },
+                                                onDragEnd = {
+                                                    val offset = kotlin.math.round(drag / size.height.coerceAtLeast(1)).toInt()
+                                                    onMoveHomeSection(idx, (idx + offset).coerceIn(1,preferences.homeSectionOrder.lastIndex))
+                                                    drag = 0f
+                                                }) { change, amount -> change.consume(); drag += amount.y }
+                                        }
                                         .padding(horizontal = 14.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -1705,7 +1755,7 @@ fun SettingsScreen(
                         .fillMaxWidth()
                         .heightIn(max = 280.dp)
                         .clip(corners.cardShape)
-                        .background(SaltTheme.colors.background)
+                        .musicSurface()
                         .border(Dp.Hairline, SaltTheme.colors.stroke, corners.cardShape)
                 ) {
                     if (discoveredFolders.isEmpty()) {

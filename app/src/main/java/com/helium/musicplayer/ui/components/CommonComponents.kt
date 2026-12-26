@@ -38,6 +38,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Dns
@@ -553,16 +554,22 @@ fun TrackRow(
 
 @Composable
 internal fun rememberPlaybackAccent(track: Track?): Color {
+    return artworkAccent(track?.coverArtUrl, track?.coverArtKey?.let { "cover:${track.sourceId}:$it" }) ?: SaltTheme.colors.highlight
+}
+
+private val paletteCache = android.util.LruCache<String, Color>(64)
+
+@Composable
+internal fun artworkAccent(url: String?, coverCacheKey: String?): Color? {
     val context = androidx.compose.ui.platform.LocalContext.current
-    // Extract cover accent color for ADAPTIVE_GLOW & FROSTED_GLASS ambient tint
-    val coverCacheKey = track?.coverArtKey?.let { "cover:${track.sourceId}:$it" }
     var extractedAccent by remember { mutableStateOf<Color?>(null) }
-    LaunchedEffect(track?.coverArtUrl, coverCacheKey) {
-        val url = track?.coverArtUrl
+    LaunchedEffect(url, coverCacheKey) {
         if (url.isNullOrBlank()) {
             extractedAccent = null
             return@LaunchedEffect
         }
+        val key = coverCacheKey ?: url
+        paletteCache.get(key)?.let { extractedAccent = it; return@LaunchedEffect }
         extractedAccent = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             runCatching {
                 val req = coil.request.ImageRequest.Builder(context)
@@ -583,12 +590,12 @@ internal fun rememberPlaybackAccent(track: Track?): Color {
                 val c = palette.getVibrantColor(
                     palette.getMutedColor(palette.getDominantColor(0))
                 )
-                if (c == 0) null else Color(c)
+                if (c == 0) null else Color(c).also { paletteCache.put(key, it) }
             }.getOrNull()
         }
     }
 
-    return extractedAccent ?: SaltTheme.colors.highlight
+    return extractedAccent
 }
 
 private val creditLine = Regex(
@@ -600,6 +607,8 @@ internal fun miniLyric(text: String?) = text?.trim()?.takeUnless { it.isBlank() 
 
 @Composable
 fun MiniPlayerBar(
+    fused: Boolean = false,
+    openQueue: () -> Unit = {},
     backdrop: androidx.compose.ui.graphics.layer.GraphicsLayer?,
     accent: Color,
     onDragProgress: (Float) -> Unit = {},
@@ -649,6 +658,31 @@ fun MiniPlayerBar(
         if (lines.isNullOrEmpty()) return@remember null
         val adjustedPos = playbackState.positionMs + playbackState.lyricOffsetMs
         miniLyric(lines.lastOrNull { it.timestampMs <= adjustedPos + 150L }?.text)
+    }
+
+    if (fused) {
+        val ink = SaltTheme.colors.text
+        val line = SaltTheme.colors.highlight
+        val bg = SaltTheme.colors.subBackground
+        Column(modifier.fillMaxWidth().background(bg).clickable(onClick = onOpenNowPlaying)) {
+            Box(Modifier.fillMaxWidth().height(2.dp).background(line.copy(alpha = .12f))) {
+                Box(Modifier.fillMaxWidth(progress).height(2.dp).background(line))
+            }
+            Row(Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Brush.verticalGradient(
+                listOf(animatedGlowAccent.copy(alpha = .13f), Color.Transparent))).padding(start = 16.dp, end = 6.dp, top = 7.dp, bottom = 5.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                CoverArt(track.coverArtUrl, track.displayTitle, Modifier.size(44.dp), cornerRadius = corners.small)
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text(track.displayTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(activeMiniLyric ?: track.artist, fontSize = 12.sp, color = SaltTheme.colors.subText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                androidx.compose.material3.IconButton(onTogglePlayPause) {
+                    Icon(if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "播放或暂停", tint = ink)
+                }
+                androidx.compose.material3.IconButton(openQueue) { Icon(Icons.AutoMirrored.Rounded.QueueMusic, "播放队列", tint = ink) }
+            }
+        }
+        return
     }
 
     val useDarkGlowSurface = style == com.helium.musicplayer.core.model.MiniPlayerStyle.ADAPTIVE_GLOW

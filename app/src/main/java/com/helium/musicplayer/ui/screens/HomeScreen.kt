@@ -1,5 +1,7 @@
 package com.helium.musicplayer.ui.screens
 
+import com.helium.musicplayer.ui.theme.musicSurface
+
 import androidx.compose.foundation.layout.offset
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -82,6 +84,8 @@ data class HomeDashboardUiState(
 @Composable
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 fun HomeScreen(
+    history: List<com.helium.musicplayer.data.db.PlayHistoryEntity>,
+    cachedIds: Set<String>,
     playerCard: @Composable () -> Unit,
     listState: androidx.compose.foundation.lazy.LazyListState,
     onBucket: (Rediscovery, List<Track>) -> Unit,
@@ -144,6 +148,15 @@ fun HomeScreen(
     val cardShape = RoundedCornerShape(corners.large)
     val smallShape = corners.smallShape
     val pillShape = corners.pillShape
+    val pool = remember(libraryState.tracks, preferences.offlineModeEnabled, isNetworkOnline, cachedIds) {
+        libraryState.tracks.filter { (!preferences.offlineModeEnabled && isNetworkOnline) ||
+            it.sourceType == com.helium.musicplayer.core.model.SourceType.LOCAL || it.isDownloadedOffline || it.id in cachedIds }
+    }
+    var batch by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
+    val picks = remember(pool, history, batch, hour) {
+        val favorites = history.take(150).groupingBy { it.artist }.eachCount()
+        dailyTracks(pool, favorites, System.currentTimeMillis() / 86400000, batch)
+    }
     val visibleSections = remember(preferences.homeSectionOrder, preferences.hiddenHomeSections) {
         preferences.homeSectionOrder.filterNot { it in preferences.hiddenHomeSections }
     }
@@ -153,7 +166,7 @@ fun HomeScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .background(SaltTheme.colors.background),
+                .musicSurface(),
             contentPadding = PaddingValues(bottom = com.helium.musicplayer.ui.LocalPlayerInset.current),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -165,12 +178,6 @@ fun HomeScreen(
                         .padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 0.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "音乐",
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
                     val (statusBg, statusFg, statusIcon, statusLabel) = when (badgeState) {
                         ConnectionBadgeState.CONNECTED -> Quadruple(
                             Color(0xFF2E7D32).copy(alpha = 0.14f),
@@ -230,14 +237,12 @@ fun HomeScreen(
                         )
                     }
 
-                    Spacer(modifier = Modifier.weight(1f))
-
-                    IconButton(onClick = onOpenSearch) {
-                        Icon(
-                            imageVector = Icons.Rounded.Search,
-                            contentDescription = "搜索",
-                            tint = SaltTheme.colors.text
-                        )
+                    Row(Modifier.weight(1f).padding(start = 10.dp).clip(pillShape)
+                        .background(SaltTheme.colors.text.copy(alpha = .065f)).clickable(onClick = onOpenSearch)
+                        .padding(horizontal = 12.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Search, null, tint = SaltTheme.colors.subText, modifier = Modifier.size(19.dp))
+                        Text("搜索歌曲、歌手、专辑", Modifier.padding(start = 8.dp), fontSize = 13.sp,
+                            color = SaltTheme.colors.subText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     IconButton(onClick = onOpenSettings) {
                         Icon(
@@ -341,10 +346,36 @@ fun HomeScreen(
             visibleSections.forEach { section ->
                 when (section) {
                     HomeSectionKind.HERO -> Unit
+                    HomeSectionKind.PICKS -> if (picks.isNotEmpty()) item(key = "daily") {
+                        Column {
+                            SectionHeader(title = when(hour) {
+                                in 5..10 -> "清晨，听点喜欢的"
+                                in 11..17 -> "午后随心听"
+                                in 18..22 -> "今晚的私人推荐"
+                                else -> "夜深了，慢慢听"
+                            }, actionText = if (pool.size > 3) "换一批 ↻" else null, onActionClick = { batch++ })
+                            val reduce = com.helium.musicplayer.ui.theme.rememberReducedMotionEnabled()
+                            androidx.compose.animation.Crossfade(picks, animationSpec = androidx.compose.animation.core.tween(if (reduce) 0 else 270), label = "picks") { group ->
+                                Column {
+                                    group.forEachIndexed { i,t ->
+                                        Row(Modifier.fillMaxWidth().bouncyClickable { onPlayTracks(group,i) }.padding(horizontal = 16.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically) {
+                                            CoverArt(t.coverArtUrl, t.displayTitle, Modifier.size(45.dp), cornerRadius = corners.small)
+                                            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                                Text(t.displayTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(t.artist + " · " + t.album, fontSize = 12.sp, color = SaltTheme.colors.subText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                            Text("▶", color = SaltTheme.colors.highlight, modifier = Modifier.padding(10.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     HomeSectionKind.MIXES -> item(key = "home_section_mixes") {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             SectionHeader(title = "为你混音", actionText = "✦ AI 生成", onActionClick = onOpenAiPlaylist)
-                            MixGrid(activeMixKind.takeIf { currentTrackId != null }, isPlaying, onPlayMix)
+                            MixGrid(activeMixKind.takeIf { currentTrackId != null }, isPlaying, onPlayMix, pool)
                         }
                     }
 
@@ -697,9 +728,7 @@ private fun RecentShortcutCard(
         modifier = modifier
             .bouncyClickable(onClick = onClick)
             .clip(shape)
-            .background(SaltTheme.colors.subBackground)
-            .border(Dp.Hairline, SaltTheme.colors.stroke, shape)
-            .padding(8.dp),
+            .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (shortcut is RecentShortcut.SmartBucketShortcut && shortcut.tracks.isNotEmpty()) {
@@ -819,3 +848,13 @@ private data class Quadruple<A, B, C, D>(
     val third: C,
     val fourth: D
 )
+
+internal fun dailyTracks(pool: List<Track>, favoriteArtists: Map<String, Int>, day: Long, batch: Int): List<Track> {
+    if (pool.isEmpty()) return emptyList()
+    val sorted = pool.distinctBy { it.id }.shuffled(kotlin.random.Random(day))
+        .sortedByDescending { (favoriteArtists[it.artist] ?: 0).coerceAtMost(6) + (if (it.isStarred) 3 else 0) +
+            (if (it.playCount == 0) 2 else 0) }
+    val varied = sorted.distinctBy { it.artist }
+    val items = varied + (sorted - varied.toSet())
+    return List(minOf(3,items.size)) { items[((batch.toLong()*3 + it) % items.size).toInt()] }
+}

@@ -1885,6 +1885,8 @@ class HeliumViewModel(
         }
     }
 
+    fun setVisuals(value: Visuals) { viewModelScope.launch { configStore.setVisuals(value) } }
+
     fun setCornerStyle(style: com.helium.musicplayer.core.model.CornerStyle) {
         viewModelScope.launch {
             configStore.setCornerStyle(style)
@@ -1981,6 +1983,12 @@ class HeliumViewModel(
 
     fun updateRule(rule: com.helium.musicplayer.data.SmartRule, remove: Boolean, originalName: String? = null) {
         viewModelScope.launch { configStore.updateRule(rule, remove, originalName) }
+    }
+
+    suspend fun draftRule(prompt: String): Result<com.helium.musicplayer.data.SmartRule> {
+        val prefs = preferences.value
+        if (disconnected() || !prefs.hasDeepSeekConfigured) return Result.failure(IllegalStateException("请联网并配置 DeepSeek"))
+        return deepSeekService.draftRule(prefs.deepSeekApiKey, prefs.deepSeekBaseUrl, prefs.deepSeekModel, prompt)
     }
 
     suspend fun ruleHistory() = cacheDao.getPlayHistorySince(0)

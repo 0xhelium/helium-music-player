@@ -39,6 +39,7 @@ data class AppPreferences(
     val selectedSourceFilter: String = SOURCE_FILTER_ALL,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val colorTheme: AppColorTheme = AppColorTheme.WARM_SAND_OLIVE,
+    val visuals: Visuals = Visuals(),
     val cornerStyle: CornerStyle = CornerStyle.SUBTLE,
     val dynamicPlayerBackground: Boolean = true,
     val playerCoverStyle: PlayerCoverStyle = PlayerCoverStyle.CLASSIC,
@@ -112,6 +113,7 @@ class ServerConfigStore(private val context: Context) {
         val SOURCE_FILTER = stringPreferencesKey("source_filter")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val COLOR_THEME = stringPreferencesKey("color_theme")
+        val VISUALS = stringPreferencesKey("visuals_v12")
         val CORNER_STYLE = stringPreferencesKey("corner_style")
         val DYNAMIC_PLAYER_BG = booleanPreferencesKey("dynamic_player_bg")
         val PLAYER_COVER_STYLE = stringPreferencesKey("player_cover_style")
@@ -213,6 +215,7 @@ class ServerConfigStore(private val context: Context) {
             selectedSourceFilter = validFilter,
             themeMode = themeMode,
             colorTheme = colorTheme,
+            visuals = runCatching { json.decodeFromString<Visuals>(prefs[Keys.VISUALS] ?: "{}") }.getOrDefault(Visuals()),
             cornerStyle = cornerStyle,
             dynamicPlayerBackground = prefs[Keys.DYNAMIC_PLAYER_BG] ?: true,
             playerCoverStyle = coverStyle,
@@ -300,6 +303,10 @@ class ServerConfigStore(private val context: Context) {
 
     suspend fun setColorTheme(colorTheme: AppColorTheme) {
         context.heliumDataStore.edit { it[Keys.COLOR_THEME] = colorTheme.name }
+    }
+
+    suspend fun setVisuals(value: Visuals) {
+        context.heliumDataStore.edit { it[Keys.VISUALS] = json.encodeToString(Visuals.serializer(), value) }
     }
 
     suspend fun setCornerStyle(style: CornerStyle) {
@@ -564,3 +571,9 @@ class ServerConfigStore(private val context: Context) {
             .getOrDefault(emptyList())
     }
 }
+
+@kotlinx.serialization.Serializable
+data class Visuals(
+    val mode: Int = 0, val strength: Int = 2, val gradient: Boolean = true,
+    val fused: Boolean = false, val swipe: Boolean = false
+)

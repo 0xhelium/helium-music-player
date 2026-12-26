@@ -189,6 +189,19 @@ class DeepSeekService(baseHttpClient: OkHttpClient) {
         }
     }
 
+    suspend fun draftRule(apiKey: String, baseUrl: String, model: String, prompt: String) =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val response = sendChatCompletion("智能规则", apiKey, baseUrl, model.ifBlank { "deepseek-chat" },
+                    "只输出智能歌单筛选条件 JSON。name 为简短名称。可选字符串 artist,genre,title,album,exclude，多项逗号分隔。可选整数 yearFrom,yearTo(含边界),minPlays,dormantDays(播放过但最近几天未听),limit。布尔值 favorites,lossless,offlineOnly,unheard,matchAny。未要求的条件省略。不要输出歌曲列表。",
+                    prompt.take(1000), 800, true)
+                val rule = json.decodeFromString(com.helium.musicplayer.data.SmartRule.serializer(), extractJsonObject(response.content))
+                require(rule.rangeValid && rule.yearFrom in 0..9999 && rule.yearTo in 0..9999 &&
+                    rule.limit in 0..100000 && rule.dormantDays in 0..36500 && rule.minPlays >= 0)
+                rule.copy(source = "")
+            }
+        }
+
     suspend fun generatePlaylist(
         apiKey: String,
         baseUrl: String,

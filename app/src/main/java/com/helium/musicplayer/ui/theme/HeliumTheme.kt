@@ -5,6 +5,9 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.composed
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
@@ -43,9 +46,12 @@ fun HeliumTheme(
     themeMode: ThemeMode,
     colorTheme: AppColorTheme,
     cornerStyle: CornerStyle = CornerStyle.SUBTLE,
+    visuals: com.helium.musicplayer.data.Visuals = com.helium.musicplayer.data.Visuals(),
+    tint: Color? = null,
     content: @Composable () -> Unit
 ) {
-    val isDark = when (themeMode) {
+    val dynamic = visuals.mode != 0
+    val isDark = if (dynamic) visuals.mode == 2 else when (themeMode) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
         ThemeMode.LIGHT -> false
         ThemeMode.DARK, ThemeMode.AMOLED -> true
@@ -74,7 +80,8 @@ fun HeliumTheme(
         )
     }
 
-    val dynamicColors = remember(themeMode, colorTheme) {
+    val base = tint ?: Color(colorTheme.lightAccentHex)
+    val dynamicColors = remember(themeMode, colorTheme, visuals, if (dynamic) base else null) {
         val lightAccent = Color(colorTheme.lightAccentHex)
         val darkAccent = Color(colorTheme.darkAccentHex)
 
@@ -106,13 +113,23 @@ fun HeliumTheme(
             else -> darkSaltColors(highlight = darkAccent)
         }
 
-        SaltDynamicColors(
+        if (dynamic) {
+            val amount = visuals.strength.coerceIn(1,3) * .065f
+            val darkBase = androidx.compose.ui.graphics.lerp(Color(0xff0a101a), base, amount)
+            val paleBase = androidx.compose.ui.graphics.lerp(Color(0xfff9fafb), base, amount * .62f)
+            SaltDynamicColors(
+                light = lightSaltColors(background = paleBase,
+                    highlight = readableTint(base, false), subBackground = androidx.compose.ui.graphics.lerp(Color.White, base, .04f)),
+                dark = darkSaltColors(background = darkBase,
+                    highlight = readableTint(base, true), subBackground = androidx.compose.ui.graphics.lerp(darkBase, Color.White, .055f))
+            )
+        } else SaltDynamicColors(
             light = lightColors,
             dark = darkColors
         )
     }
 
-    CompositionLocalProvider(LocalHeliumCorners provides cornerTokens) {
+    CompositionLocalProvider(LocalVisuals provides visuals, LocalTint provides base, LocalHeliumCorners provides cornerTokens) {
         SaltTheme(
             configs = saltConfigs,
             dynamicColors = dynamicColors,
@@ -124,6 +141,33 @@ fun HeliumTheme(
             CompositionLocalProvider(LocalIndication provides cleanRipple) {
                 content()
             }
+        }
+    }
+}
+
+internal val LocalVisuals = androidx.compose.runtime.compositionLocalOf { com.helium.musicplayer.data.Visuals() }
+internal val LocalTint = androidx.compose.runtime.compositionLocalOf { Color.Gray }
+
+internal fun readableTint(tint: Color, dark: Boolean): Color {
+    val fallback = if (dark) Color(0xff84e6da) else Color(0xff006d65)
+    val spread = maxOf(tint.red,tint.green,tint.blue) - minOf(tint.red,tint.green,tint.blue)
+    val seed = if (spread < .09f) fallback else tint
+    return androidx.compose.ui.graphics.lerp(seed, if (dark) Color.White else Color.Black, if (dark) .57f else .62f)
+}
+
+internal fun androidx.compose.ui.Modifier.musicSurface() = composed {
+    val prefs = LocalVisuals.current
+    val bg = SaltTheme.colors.background
+    if (prefs.mode == 0 || !prefs.gradient) background(bg) else androidx.compose.runtime.key(prefs.mode) {
+        val tint = androidx.compose.animation.animateColorAsState(LocalTint.current,
+            androidx.compose.animation.core.tween(if (rememberReducedMotionEnabled()) 0 else 950), label = "ambient")
+        val base = androidx.compose.animation.animateColorAsState(bg,
+            androidx.compose.animation.core.tween(if (rememberReducedMotionEnabled()) 0 else 950), label = "surface")
+        val amount = if (prefs.mode == 2) .049f else .034f
+        drawBehind {
+            drawRect(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(
+                androidx.compose.ui.graphics.lerp(base.value, tint.value, amount * prefs.strength.coerceIn(1,3)),
+                base.value, base.value)))
         }
     }
 }

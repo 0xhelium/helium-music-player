@@ -95,10 +95,10 @@ fun StyledCoverArtView(
     modifier: Modifier = Modifier
 ) {
     when (style) {
-        PlayerCoverStyle.CLASSIC -> {
+        PlayerCoverStyle.MINIMAL, PlayerCoverStyle.CLASSIC -> {
             Box(
                 modifier = modifier
-                    .fillMaxWidth(0.92f)
+                    .fillMaxWidth(if (style == PlayerCoverStyle.MINIMAL) 0.82f else 0.96f)
                     .aspectRatio(1f)
                     .graphicsLayer {
                         scaleX = coverScale
@@ -625,7 +625,7 @@ fun CoverStylePickerSheet(
             PlayerCoverStyle.entries.forEach { style ->
                 val selected = style == currentStyle
                 val icon = when (style) {
-                    PlayerCoverStyle.CLASSIC -> Icons.Rounded.Image
+                    PlayerCoverStyle.MINIMAL, PlayerCoverStyle.CLASSIC -> Icons.Rounded.Image
                     PlayerCoverStyle.VINYL -> Icons.Rounded.RadioButtonChecked
                     PlayerCoverStyle.IMMERSIVE -> Icons.Rounded.Fullscreen
                     PlayerCoverStyle.CD_CASE -> Icons.Rounded.Album

@@ -256,7 +256,7 @@ class AudioCacheManager(
             if (alreadyCached >= prefetchBytes / 2L) return@withContext
 
             val okHttpFactory = OkHttpDataSource.Factory(httpClient)
-                .setUserAgent("HeliumMusicPlayer/1.1")
+                .setUserAgent("HeliumMusicPlayer/1.2")
             val upstreamFactory = DefaultDataSource.Factory(context.applicationContext, okHttpFactory)
             val cacheDataSource = CacheDataSource.Factory()
                 .setCache(simpleCache)

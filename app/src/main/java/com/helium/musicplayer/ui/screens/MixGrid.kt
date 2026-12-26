@@ -34,6 +34,7 @@ internal fun MixGrid(
     active: MixKind?,
     playing: Boolean,
     onMix: (MixKind) -> Unit,
+    tracks: List<com.helium.musicplayer.core.model.Track>,
 ) {
     val tiles = buildList {
         fun mix(kind: MixKind, icon: ImageVector, color: Color) {
@@ -44,6 +45,13 @@ internal fun MixGrid(
         mix(MixKind.RECENT_MIX, Icons.Rounded.History, Color(0xFF327A61))
         mix(MixKind.RANDOM_ROAM, Icons.Rounded.Shuffle, Color(0xFF536FAD))
     }
+    val artwork = androidx.compose.runtime.remember(tracks) {
+        val covers = tracks.filter { !it.coverArtUrl.isNullOrBlank() }.distinctBy { it.coverArtKey ?: it.coverArtUrl }
+        val options = listOf(covers.sortedByDescending { it.playCount }, covers.sortedByDescending { it.isStarred },
+            covers.sortedByDescending { it.lastPlayedMs }, covers.shuffled(kotlin.random.Random(System.currentTimeMillis()/86400000)))
+        val used = mutableSetOf<String?>()
+        options.map { list -> list.firstOrNull { used.add(it.coverArtUrl) } ?: list.firstOrNull() }
+    }
     val shape = LocalHeliumCorners.current.cardShape
     Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         val columns = 2
@@ -52,19 +60,25 @@ internal fun MixGrid(
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     group.forEach { tile ->
                         val selected = tile.selected
-                        Row(Modifier.weight(1f).fillMaxHeight().clip(shape)
-                            .background(SaltTheme.colors.subBackground)
-                            .background(tile.tint.copy(alpha = if (selected) 0.16f else 0.08f))
-                            .bouncyClickable(onClick = tile.onClick)
-                            .padding(horizontal = 12.dp, vertical = 15.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(tile.icon, null, tint = if (SaltTheme.configs.isDarkTheme)
-                                androidx.compose.ui.graphics.lerp(tile.tint, Color.White, 0.38f) else tile.tint,
-                                modifier = Modifier.size(22.dp))
-                            Text(tile.title, modifier = Modifier.weight(1f), fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold)
-                            if (selected) AnimatedPlayingIndicator(playing, SaltTheme.colors.highlight, Modifier.size(15.dp))
+                        val idx = tiles.indexOf(tile)
+                        val song = artwork.getOrNull(idx)
+                        Box(Modifier.weight(1f).height(124.dp).clip(shape).background(tile.tint)
+                            .bouncyClickable(onClick = tile.onClick)) {
+                            if (song != null) com.helium.musicplayer.ui.components.CoverArt(song.coverArtUrl, tile.title,
+                                Modifier.matchParentSize(), cornerRadius = 0.dp)
+                            Box(Modifier.matchParentSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(
+                                listOf(Color.Black.copy(alpha = .65f), tile.tint.copy(alpha = .32f), Color.Black.copy(alpha = .78f)))))
+                            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(tile.icon, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                Text(tile.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Row(Modifier.align(Alignment.BottomStart).padding(12.dp),verticalAlignment = Alignment.CenterVertically) {
+                                Text(listOf("熟悉的旋律","收藏的好歌","最近在听","随心发现")[idx], modifier = Modifier.weight(1f),
+                                    color = Color.White, fontSize = 12.sp, maxLines = 1)
+                                if (selected) AnimatedPlayingIndicator(playing, Color.White, Modifier.size(16.dp))
+                                else Text("▶", color = Color.White)
+                            }
                         }
                     }
                 }

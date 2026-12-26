@@ -1,6 +1,11 @@
 package com.helium.musicplayer.ui.screens
 
+import com.helium.musicplayer.ui.theme.musicSurface
+import com.helium.musicplayer.ui.theme.sharedArtwork
+
 import androidx.compose.foundation.background
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -105,12 +110,12 @@ private enum class TrackSortOption(val label: String) {
     RECENT_ADDED("最近添加"),
     MOST_PLAYED("播放最多"),
     TITLE("按标题"),
-    ARTIST("按歌手"), YEAR("发行年份")
+    ARTIST("按歌手"), YEAR("发行年份"), ALBUM("按专辑"), LAST("最近播放"), LENGTH("时长")
 }
 
 private enum class TrackFilterOption(val label: String) {
     ALL("全部"),
-    LOSSLESS("无损"),
+    LOSSLESS("无损"), LOSSY("有损"), HIRES("Hi-Res"), NOT_DOWNLOADED("未下载"), UNSTARRED("未收藏"),
     OFFLINE("已离线"), CACHED("已缓存"), STARRED("已收藏"), FORMAT("格式")
 }
 
@@ -166,7 +171,7 @@ fun LibraryScreen(
         preferences.servers.filter { it.enabled }.forEach { add(it.id to it.name.ifBlank { it.type.displayLabel }) }
     }
     androidx.compose.material3.pulltorefresh.PullToRefreshBox(libraryState.isLoading, onRefresh, modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().background(SaltTheme.colors.background)) {
+        Column(Modifier.fillMaxSize().musicSurface()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 androidx.compose.animation.AnimatedVisibility(!compactHeader) {
                     Text("曲库", fontSize = 24.sp, fontWeight = FontWeight.Bold)
@@ -363,6 +368,7 @@ fun LibraryScreen(
     }
 }
 
+@OptIn(UnstableSaltUiApi::class)
 @Composable
 private fun TracksListContent(
     onScrolled: (Boolean) -> Unit,
@@ -413,25 +419,39 @@ private fun TracksListContent(
     }
 
     var sortOption by remember { mutableStateOf(TrackSortOption.DEFAULT) }
-    var filterOption by remember { mutableStateOf(TrackFilterOption.ALL) }
+    var filters by remember { mutableStateOf(setOf<TrackFilterOption>()) }
+    var fromYear by remember { mutableStateOf("") }
+    var toYear by remember { mutableStateOf("") }
+    var showFilters by remember { mutableStateOf(false) }
+    val filtering = filters.isNotEmpty() || fromYear.isNotEmpty() || toYear.isNotEmpty()
+    val swipe = com.helium.musicplayer.ui.theme.LocalVisuals.current.swipe
     var multiSelectMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val listState = rememberLazyListState()
     var reverse by remember { mutableStateOf(false) }
     var format by remember { mutableStateOf("") }
     val formats = remember(tracks) { tracks.mapNotNull { it.suffix?.uppercase() }.distinct().sorted() }
-    val displayedTracks = remember(tracks, sortOption, filterOption, reverse, format, cachedTrackIds) {
-        val filtered = when (filterOption) {
-            TrackFilterOption.ALL -> tracks
-            TrackFilterOption.LOSSLESS -> tracks.filter { it.isLosslessFormat }
-            TrackFilterOption.CACHED -> tracks.filter { it.id in cachedTrackIds }
-            TrackFilterOption.STARRED -> tracks.filter { it.isStarred }
-            TrackFilterOption.FORMAT -> tracks.filter { it.suffix.equals(format, true) }
-            TrackFilterOption.OFFLINE -> tracks.filter { t ->
-                t.sourceType == SourceType.LOCAL || t.isDownloadedOffline
-            }
+    val displayedTracks = remember(tracks, sortOption, filters, reverse, format, cachedTrackIds, fromYear, toYear) {
+        val filtered = tracks.filter { t ->
+            (fromYear.isEmpty() || (t.year ?: 0) >= (fromYear.toIntOrNull() ?: 0)) &&
+            (toYear.isEmpty() || (t.year ?: Int.MAX_VALUE) <= (toYear.toIntOrNull() ?: Int.MAX_VALUE)) &&
+            filters.all { when (it) {
+                TrackFilterOption.ALL -> true
+                TrackFilterOption.LOSSLESS -> t.isLosslessFormat
+                TrackFilterOption.LOSSY -> !t.isLosslessFormat
+                TrackFilterOption.HIRES -> t.isLosslessFormat && ((t.bitDepth ?: 0) > 16 || (t.sampleRateHz ?: 0) > 48000)
+                TrackFilterOption.CACHED -> t.id in cachedTrackIds
+                TrackFilterOption.STARRED -> t.isStarred
+                TrackFilterOption.UNSTARRED -> !t.isStarred
+                TrackFilterOption.FORMAT -> t.suffix.equals(format, true)
+                TrackFilterOption.OFFLINE -> t.sourceType == SourceType.LOCAL || t.isDownloadedOffline
+                TrackFilterOption.NOT_DOWNLOADED -> t.sourceType != SourceType.LOCAL && !t.isDownloadedOffline
+            } }
         }
         when (sortOption) {
+            TrackSortOption.LAST -> filtered.sortedByDescending { it.lastPlayedMs }
+            TrackSortOption.LENGTH -> filtered.sortedBy { it.durationMs }
+            TrackSortOption.ALBUM -> filtered.sortedBy { it.album.lowercase() }
             TrackSortOption.DEFAULT -> filtered
             TrackSortOption.RECENT_ADDED -> filtered.sortedByDescending { it.createdMs ?: 0L }
             TrackSortOption.MOST_PLAYED -> filtered.sortedByDescending { it.playCount }
@@ -455,9 +475,41 @@ private fun TracksListContent(
     LaunchedEffect(flash) { if (flash != null) { kotlinx.coroutines.delay(850); flash = null } }
 
     val context = androidx.compose.ui.platform.LocalContext.current
+    if (showFilters) androidx.compose.material3.AlertDialog(onDismissRequest = { showFilters = false },
+        containerColor = SaltTheme.colors.subBackground, shape = SaltTheme.shapes.large,
+        title = { Text("筛选歌曲 · ${displayedTracks.size} 首", fontWeight = FontWeight.Bold) },
+        text = {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val groups = listOf("音质" to listOf(TrackFilterOption.LOSSLESS, TrackFilterOption.LOSSY, TrackFilterOption.HIRES),
+                    "可用状态" to listOf(TrackFilterOption.OFFLINE, TrackFilterOption.CACHED, TrackFilterOption.NOT_DOWNLOADED),
+                    "收藏" to listOf(TrackFilterOption.STARRED, TrackFilterOption.UNSTARRED))
+                groups.forEach { (title,options) -> item {
+                    Text(title, color = SaltTheme.colors.subText)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        options.forEach { option ->
+                            FilterPill(option.label, option in filters, {
+                                filters = if (option in filters) filters - option else (filters - options.toSet()) + option
+                            }, Modifier.weight(1f))
+                        }
+                    }
+                } }
+                item {
+                    LibraryMenu("格式 · " + format.ifBlank { "全部" } + " ▾", listOf("全部") + formats) {
+                        format = formats.getOrNull(it - 1).orEmpty()
+                        filters = if (it == 0) filters - TrackFilterOption.FORMAT else filters + TrackFilterOption.FORMAT
+                    }
+                    Text("发行年份", color = SaltTheme.colors.subText)
+                    Row {
+                        Box(Modifier.weight(1f)) { com.moriafly.salt.ui.ItemEdit(text = fromYear, onChange = { fromYear = it.filter(Char::isDigit).take(4) }, hint = "起始") }
+                        Box(Modifier.weight(1f)) { com.moriafly.salt.ui.ItemEdit(text = toYear, onChange = { toYear = it.filter(Char::isDigit).take(4) }, hint = "截止") }
+                    }
+                }
+            }
+        }, confirmButton = { TextButton({ showFilters = false }) { Text("显示结果", color = SaltTheme.colors.highlight) } },
+        dismissButton = { TextButton({ filters = emptySet(); format = ""; fromYear = ""; toYear = "" }) { Text("重置") } })
     var seenRequest by remember { mutableStateOf(locateRequest) }
     var requestedAtSize by remember(locateRequest) { mutableStateOf(-1) }
-    LaunchedEffect(locateRequest, filterOption, isLoadingMore, tracks.size) {
+    LaunchedEffect(locateRequest, filtering, isLoadingMore, tracks.size) {
         if (seenRequest == locateRequest || currentTrackId == null) return@LaunchedEffect
         if (isLoadingMore) return@LaunchedEffect
         if (tracks.none { it.id == currentTrackId }) {
@@ -472,7 +524,7 @@ private fun TracksListContent(
         }
         val index = displayedTracks.indexOfFirst { it.id == currentTrackId }
         if (index < 0) {
-            filterOption = TrackFilterOption.ALL
+            filters = emptySet(); fromYear = ""; toYear = ""
             return@LaunchedEffect
         }
         seenRequest = locateRequest
@@ -491,21 +543,13 @@ private fun TracksListContent(
             if (enableSortAndFilter) {
                 item(key = "filter_sort_row") {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        val options = TrackFilterOption.entries.filter { it != TrackFilterOption.FORMAT }
-                        val label = when (filterOption) {
-                            TrackFilterOption.ALL -> "筛选"
-                            TrackFilterOption.FORMAT -> format
-                            else -> filterOption.label
-                        }
-                        LibraryMenu("$label ▾", options.map { it.label } + formats) { i ->
-                            filterOption = options.getOrNull(i) ?: TrackFilterOption.FORMAT
-                            format = formats.getOrNull(i - options.size).orEmpty()
-                        }
+                        Text(if (filtering) "筛选 · ${displayedTracks.size}" else "筛选 ▾",
+                            Modifier.clickable { showFilters = true }.padding(10.dp), color = SaltTheme.colors.highlight, fontSize = 13.sp)
                         LibraryMenu("${sortOption.label} ▾", TrackSortOption.entries.map { it.label }) {
                             sortOption = TrackSortOption.entries[it]
                             reverse = false
                         }
-                        val desc = sortOption in listOf(TrackSortOption.YEAR, TrackSortOption.MOST_PLAYED, TrackSortOption.RECENT_ADDED)
+                        val desc = sortOption in listOf(TrackSortOption.LAST, TrackSortOption.YEAR, TrackSortOption.MOST_PLAYED, TrackSortOption.RECENT_ADDED)
                         Text(if (sortOption == TrackSortOption.DEFAULT) (if (reverse) "逆序" else "顺序")
                             else if (desc != reverse) "↓ 降序" else "↑ 升序", fontSize = 13.sp,
                             modifier = Modifier.clickable { reverse = !reverse }.padding(8.dp))
@@ -619,7 +663,7 @@ private fun TracksListContent(
                     ) {
                         Text(
                             text = when {
-                                filterOption != TrackFilterOption.ALL -> "筛选出 ${displayedTracks.size} 首歌曲"
+                                filtering -> "筛选出 ${displayedTracks.size} 首歌曲"
                                 totalCount > tracks.size -> "已加载 ${tracks.size} / 共 $totalCount 首歌曲"
                                 else -> "共 ${tracks.size} 首歌曲"
                             },
@@ -674,7 +718,7 @@ private fun TracksListContent(
             }
 
             itemsIndexed(displayedTracks, key = { _, t -> t.id }) { index, track ->
-                if (hasMore && filterOption == TrackFilterOption.ALL && index >= displayedTracks.lastIndex - 10) {
+                if (hasMore && !filtering && index >= displayedTracks.lastIndex - 10) {
                     LaunchedEffect(displayedTracks.size) { onLoadMore() }
                 }
                 val isSelected = track.id in selectedIds
@@ -714,6 +758,12 @@ private fun TracksListContent(
                                 !track.isDownloadedOffline &&
                                 !isCached
                             TrackRow(
+                                modifier = if (!swipe || multiSelectMode) Modifier else Modifier.pointerInput(track.id) {
+                                    var drag = 0f
+                                    detectHorizontalDragGestures(onDragStart = { drag = 0f }, onDragEnd = {
+                                        if (drag < -76.dp.toPx()) onAddToPlaylist(track)
+                                    }) { change, amount -> drag += amount; change.consume() }
+                                },
                                 track = track,
                                 isCurrent = track.id == currentTrackId,
                                 isPlaying = isPlaying,
@@ -747,7 +797,7 @@ private fun TracksListContent(
                 }
             }
 
-            if (!isLoadingMore && filterOption == TrackFilterOption.ALL && (hasMore || totalCount > tracks.size)) {
+            if (!isLoadingMore && !filtering && (hasMore || totalCount > tracks.size)) {
                 item(key = "tracks_retry") {
                     androidx.compose.material3.TextButton(
                         modifier = Modifier.fillMaxWidth(),
@@ -789,6 +839,8 @@ private fun AlbumsGridContent(
     onOpenAlbum: (Album) -> Unit,
     onAddServer: () -> Unit
 ) {
+    val prefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("library_ui", 0)
+    var columns by remember { mutableStateOf(prefs.getInt("albums", 2)) }
     Column(modifier = Modifier.fillMaxSize()) {
         val sortOptions = listOf(
             AlbumListType.RECENT to "最近播放",
@@ -801,6 +853,11 @@ private fun AlbumsGridContent(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            item {
+                LibraryMenu(when(columns) { 1 -> "列表 ▾"; 2 -> "双列 ▾"; else -> "三列 ▾" }, listOf("详细列表","大封面","紧凑网格")) {
+                    columns = it + 1; prefs.edit().putInt("albums", columns).apply()
+                }
+            }
             items(sortOptions) { (type, label) ->
                 FilterPill(
                     label = label,
@@ -821,7 +878,7 @@ private fun AlbumsGridContent(
         }
 
         LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
+            columns = GridCells.Fixed(columns),
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = com.helium.musicplayer.ui.LocalPlayerInset.current),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -832,62 +889,26 @@ private fun AlbumsGridContent(
                 if (hasMore && index >= albums.lastIndex - 6) {
                     LaunchedEffect(albums.size) { onLoadMore() }
                 }
-                Column(
-                    modifier = Modifier
-                        .clip(SaltTheme.shapes.medium)
-                        .background(SaltTheme.colors.subBackground)
-                        .border(Dp.Hairline, SaltTheme.colors.stroke, SaltTheme.shapes.medium)
-                        .clickable { onOpenAlbum(album) }
-                        .padding(10.dp)
-                ) {
-                    CoverArt(
-                        url = album.coverArtUrl,
-                        cacheKey = album.coverArtKey?.let { "cover:${album.sourceId}:$it" },
-                        contentDescription = album.title,
-                        cornerRadius = 10.dp,
-                        isAlbumPlaceholder = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(1f)
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = album.title,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = album.artist,
-                        color = SaltTheme.colors.subText,
-                        style = SaltTheme.textStyles.sub,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        SourceChipBadge(
-                            sourceType = album.sourceType,
-                            label = if (album.sourceType == SourceType.LOCAL) "本地" else album.sourceName
-                        )
-                        album.year?.let { year ->
-                            Text(
-                                text = year.toString(),
-                                color = SaltTheme.colors.subText,
-                                fontSize = 11.sp
-                            )
-                        }
+                val layout = Modifier.fillMaxWidth().clip(SaltTheme.shapes.medium).clickable { onOpenAlbum(album) }
+                val info = listOfNotNull(album.artist, album.year?.toString()).joinToString(" · ")
+                if (columns == 1) Row(layout, verticalAlignment = Alignment.CenterVertically) {
+                    CoverArt(album.coverArtUrl, album.title, Modifier.size(70.dp).sharedArtwork("album:${album.id}"), cornerRadius = com.helium.musicplayer.ui.theme.LocalHeliumCorners.current.medium)
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Text(album.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(info, fontSize = 13.sp, color = SaltTheme.colors.subText, maxLines = 1)
+                        Text("${album.songCount} 首 · ${album.sourceName}", fontSize = 12.sp, color = SaltTheme.colors.subText)
                     }
+                } else Column(layout) {
+                    CoverArt(album.coverArtUrl, album.title, Modifier.fillMaxWidth().aspectRatio(1f).sharedArtwork("album:${album.id}"),
+                        cacheKey = album.coverArtKey?.let { "cover:${album.sourceId}:$it" }, isAlbumPlaceholder = true,
+                        cornerRadius = com.helium.musicplayer.ui.theme.LocalHeliumCorners.current.medium)
+                    Text(album.title, Modifier.padding(top = 7.dp), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(info, fontSize = 12.sp, color = SaltTheme.colors.subText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
             if (isLoadingMore) {
-                item(span = { GridItemSpan(2) }) {
+                item(span = { GridItemSpan(columns) }) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -928,6 +949,12 @@ private fun ArtistsListContent(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
+    val prefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("library_ui", 0)
+    var grid by remember { mutableStateOf(prefs.getBoolean("artists", false)) }
+    var bubble by remember { mutableStateOf<Char?>(null) }
+    val feedback = androidx.compose.ui.platform.LocalHapticFeedback.current
+    LaunchedEffect(bubble) { kotlinx.coroutines.delay(550); bubble = null }
+    val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
     // Sort artists by Pinyin initial (A-Z, Chinese names mapped via PinyinMatcher, symbols/numbers under '#')
     val sortedArtists = remember(artists) {
         artists.sortedWith(
@@ -959,8 +986,28 @@ private fun ArtistsListContent(
     }
     val letters = remember(indexByLetter) { indexByLetter.keys.sortedBy { if (it == '#') 'Z' + 1 else it } }
 
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            val first = if (grid) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex
+            Text("${indexByLetter.entries.lastOrNull { it.value <= first }?.key ?: '#'}   ·   ${artists.size} 位歌手",
+                Modifier.weight(1f), color = SaltTheme.colors.subText)
+            TextButton({ grid = !grid; prefs.edit().putBoolean("artists",grid).apply() }) {
+                Text(if (grid) "列表" else "头像网格", color = SaltTheme.colors.highlight)
+            }
+        }
     Box(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(
+        if (grid) LazyVerticalGrid(columns = GridCells.Fixed(3), state = gridState,
+            contentPadding = PaddingValues(start = 10.dp, end = 36.dp, bottom = com.helium.musicplayer.ui.LocalPlayerInset.current)) {
+            items(sortedArtists.size, key = { sortedArtists[it].id }) { i ->
+                val artist = sortedArtists[i]
+                val url = artistAvatarMap[artist.name.trim().lowercase()] ?: artist.coverArtUrl
+                LaunchedEffect(artist.id) { if (url.isNullOrBlank()) onEnsureArtistAvatar(artist) }
+                Column(Modifier.clickable { onOpenArtist(artist) }.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    CoverArt(url, artist.name, Modifier.fillMaxWidth().aspectRatio(1f).sharedArtwork("artist:${artist.id}").clip(androidx.compose.foundation.shape.CircleShape))
+                    Text(artist.name, Modifier.padding(top = 7.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
+                }
+            }
+        } else LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(top = 8.dp, bottom = com.helium.musicplayer.ui.LocalPlayerInset.current, end = 36.dp)
@@ -992,7 +1039,7 @@ private fun ArtistsListContent(
                                 cacheKey = "artist_avatar:$artistKey:$avatarUrl",
                                 contentDescription = artist.name,
                                 cornerRadius = 22.dp,
-                                modifier = Modifier.size(44.dp)
+                                modifier = Modifier.size(44.dp).sharedArtwork("artist:${artist.id}")
                             )
                         } else {
                             Box(
@@ -1039,13 +1086,20 @@ private fun ArtistsListContent(
             letters = letters,
             onSelectLetter = { ch ->
                 indexByLetter[ch]?.let { idx ->
-                    scope.launch { listState.scrollToItem(idx) }
+                    if (bubble != ch) feedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                    bubble = ch
+                    scope.launch { if (grid) gridState.scrollToItem(idx) else listState.scrollToItem(idx) }
                 }
             },
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .padding(end = 4.dp)
         )
+        bubble?.let { letter ->
+            Box(Modifier.align(Alignment.Center).size(80.dp).clip(SaltTheme.shapes.large).background(SaltTheme.colors.highlight),
+                contentAlignment = Alignment.Center) { Text(letter.toString(), color = SaltTheme.colors.onHighlight, fontSize = 32.sp) }
+        }
+    }
     }
 }
 

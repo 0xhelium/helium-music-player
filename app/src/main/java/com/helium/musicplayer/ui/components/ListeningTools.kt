@@ -22,6 +22,7 @@ import com.helium.musicplayer.core.model.Track
 import com.helium.musicplayer.data.SmartOrder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -132,6 +133,7 @@ fun ListeningTools(viewModel: HeliumViewModel, rules: List<SmartRule>, backup: B
 private fun ColumnScope.RuleEditor(
     original: SmartRule, rules: List<SmartRule>, model: HeliumViewModel, onSaved: () -> Unit, close: () -> Unit
 ) {
+    var processing by remember { mutableStateOf(false) }
     var rule by remember(original) { mutableStateOf(original) }
     val library by model.libraryState.collectAsStateWithLifecycle()
     val tracks = library.tracks
@@ -156,8 +158,38 @@ private fun ColumnScope.RuleEditor(
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         OutlinedTextField(rule.name, { rule = rule.copy(name = it) }, Modifier.fillMaxWidth(),
             singleLine = true, label = { Text("歌单名称") }, isError = duplicate)
+        var prompt by remember { mutableStateOf("") }
+        var hint by remember { mutableStateOf("") }
+        val scope = rememberCoroutineScope()
+        OutlinedTextField(prompt, { prompt = it.take(1000) }, Modifier.fillMaxWidth(),
+            label = { Text("用一句话描述条件（可选）") }, placeholder = { Text("2000 到 2010 年间，近 60 天没听的歌") })
+        if (prompt.isNotBlank()) {
+            OutlinedButton({
+                processing = true
+                scope.launch {
+                    model.draftRule(prompt).onSuccess {
+                        rule = it.copy(name = rule.name.ifBlank { it.name })
+                        hint = "已填入条件，请核对后保存"
+                    }.onFailure { hint = it.message?.take(80) ?: "生成失败" }
+                    processing = false
+                }
+            }, enabled = !processing) { Text(if (processing) "生成中…" else "发送描述给 DeepSeek 并填入条件") }
+            Text(hint.ifBlank { "将替换下方编辑中的条件，保存前不影响原规则" }, style = MaterialTheme.typography.bodySmall)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(!rule.matchAny, { rule = rule.copy(matchAny = false) }, { Text("全部满足") })
+            FilterChip(rule.matchAny, { rule = rule.copy(matchAny = true) }, { Text("任一满足") })
+        }
+        val sources = remember(tracks) { tracks.distinctBy { it.sourceId } }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(rule.source.isEmpty(), { rule = rule.copy(source = "") }, { Text("当前曲库") })
+            sources.forEach { song ->
+                FilterChip(rule.source == song.sourceId, { rule = rule.copy(source = song.sourceId) }, { Text(song.sourceName) })
+            }
+        }
+        if (rule.source.isNotBlank() && sources.none { it.sourceId == rule.source }) Text("所选来源不在当前曲库中")
         Text("歌曲条件", style = MaterialTheme.typography.titleMedium)
-        Text("不同条件同时满足。同一栏可用逗号分隔多个选项，匹配任一即可。",
+        Text("来源和排除条件始终生效。同一栏的多个选项用逗号分隔。",
             style = MaterialTheme.typography.bodySmall, color = SaltTheme.colors.subText)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             RuleText("歌手", rule.artist) { rule = rule.copy(artist = it) }
@@ -211,7 +243,7 @@ private fun ColumnScope.RuleEditor(
         Button({
             model.updateRule(rule.copy(name = rule.name.trim()), false, original.name)
             onSaved()
-        }, Modifier.weight(1f), enabled = rule.name.isNotBlank() && error == null) { Text("保存规则") }
+        }, Modifier.weight(1f), enabled = !processing && rule.name.isNotBlank() && error == null) { Text("保存规则") }
     }
 }
 

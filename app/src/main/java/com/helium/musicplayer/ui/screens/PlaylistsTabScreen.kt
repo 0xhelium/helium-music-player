@@ -1,5 +1,7 @@
 package com.helium.musicplayer.ui.screens
 
+import com.helium.musicplayer.ui.theme.musicSurface
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.clickable
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -59,6 +62,8 @@ import com.moriafly.salt.ui.UnstableSaltUiApi
 @OptIn(UnstableSaltUiApi::class)
 @Composable
 fun PlaylistsTabScreen(
+    rows: List<com.helium.musicplayer.data.CollectionRow>,
+    songs: List<com.helium.musicplayer.core.model.Track>,
     playlists: List<Playlist>,
     writableSources: List<Pair<String, String>>,
     onTools: () -> Unit,
@@ -91,7 +96,7 @@ fun PlaylistsTabScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(SaltTheme.colors.background)
+            .musicSurface()
     ) {
         Row(
             modifier = Modifier
@@ -139,8 +144,6 @@ fun PlaylistsTabScreen(
                     Text("✦  AI 创建歌单   ›", color = SaltTheme.colors.highlight, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                     Text("描述心情或场景，从曲库里挑歌", color = SaltTheme.colors.text.copy(alpha = 0.72f))
                 }
-                ItemOuterTitle(text = "为你混音")
-                MixGrid(activeMixKind.takeIf { hasActiveTrack }, isPlaying, onPlayMix)
             }
             item {
                 Row(Modifier.fillMaxWidth().clickable(onClick = onTools).padding(16.dp),
@@ -201,11 +204,10 @@ fun PlaylistsTabScreen(
                                 val i = index * columns + column
                                 Column(Modifier.weight(1f).clip(cardShape).background(SaltTheme.colors.subBackground)
                                     .clickable { onOpenPlaylist(p) }.padding(10.dp)) {
-                                    if (grid) CoverArt(url = p.coverArtUrl, contentDescription = p.name,
-                                        modifier = Modifier.fillMaxWidth().aspectRatio(1f))
+                                    if (grid) PlaylistArt(p, rows, Modifier.fillMaxWidth().aspectRatio(1f))
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         if (!grid) {
-                                            CoverArt(url = p.coverArtUrl, contentDescription = p.name, modifier = Modifier.size(48.dp))
+                                            PlaylistArt(p, rows, Modifier.size(48.dp))
                                             Spacer(Modifier.width(12.dp))
                                         }
                                         Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
@@ -231,6 +233,33 @@ fun PlaylistsTabScreen(
                             if (grid && row.size == 1) Spacer(Modifier.weight(1f))
                         }
                     }
+                }
+            }
+            item {
+                ItemOuterTitle(text = "为你混音")
+                MixGrid(activeMixKind.takeIf { hasActiveTrack }, isPlaying, onPlayMix, songs)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaylistArt(p: Playlist, rows: List<com.helium.musicplayer.data.CollectionRow>, modifier: Modifier) {
+    val row = rows.firstOrNull { it.id == p.id }
+    val images by androidx.compose.runtime.produceState<List<String>>(emptyList(), row) {
+        value = if (row == null || row.artwork != null) emptyList() else
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                row.tracks().asSequence().filter { !it.coverArtUrl.isNullOrBlank() }
+                    .distinctBy { it.sourceId to (it.coverArtKey ?: it.albumId ?: it.coverArtUrl) }
+                    .take(4).mapNotNull { it.coverArtUrl }.toList()
+            }
+    }
+    Box(modifier.clip(LocalHeliumCorners.current.smallShape)) {
+        if (images.size < 2) CoverArt(images.firstOrNull() ?: p.coverArtUrl, p.name, Modifier.fillMaxSize())
+        else Row(Modifier.fillMaxSize()) {
+            images.chunked(if (images.size == 2) 1 else 2).forEach { group ->
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    group.forEach { CoverArt(it, p.name, Modifier.fillMaxWidth().weight(1f), cornerRadius = 0.dp) }
                 }
             }
         }

@@ -1,7 +1,11 @@
 package com.helium.musicplayer.ui.screens
 
+import com.helium.musicplayer.ui.theme.musicSurface
+
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -83,6 +87,7 @@ private enum class SearchFacetFilter(val label: String) {
 @OptIn(UnstableSaltUiApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(
+    plays: List<com.helium.musicplayer.data.db.PlayHistoryEntity>,
     state: SearchUiState,
     searchHistory: List<String> = emptyList(),
     pinnedHistory: List<String> = emptyList(),
@@ -172,7 +177,7 @@ fun SearchScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(SaltTheme.colors.background)
+            .musicSurface()
     ) {
         TitleBar(
             onBack = onBack,
@@ -306,10 +311,11 @@ fun SearchScreen(
                     }
                     merged.values.toList()
                 }
-                if (recent.isNotEmpty()) {
+                val top = remember(plays) { plays.groupingBy { it.artist }.eachCount().entries.sortedByDescending { it.value }.take(5) }
+                if (recent.isNotEmpty() || top.isNotEmpty()) {
                     Column(
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()).padding(bottom = com.helium.musicplayer.ui.LocalPlayerInset.current).fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -347,6 +353,13 @@ fun SearchScreen(
                             onSelect = onQueryChange,
                             onRemove = onRemoveHistory
                         )
+                        if (top.isNotEmpty()) Text("常听歌手", fontWeight = FontWeight.Bold)
+                        top.forEach { entry ->
+                            Row(Modifier.fillMaxWidth().clickable { onQueryChange(entry.key) }.padding(vertical = 8.dp)) {
+                                Text(entry.key, Modifier.weight(1f), maxLines = 1)
+                                Text("${entry.value} 次  ›", color = SaltTheme.colors.subText)
+                            }
+                        }
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = if (isOffline) {
@@ -392,8 +405,19 @@ fun SearchScreen(
                 val highlightColor = SaltTheme.colors.highlight
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 96.dp)
+                    contentPadding = PaddingValues(bottom = com.helium.musicplayer.ui.LocalPlayerInset.current)
                 ) {
+                    if (selectedType == SearchTypeTab.ALL) {
+                        filteredArtists.firstOrNull { it.name.equals(state.query.trim(), true) }?.let { artist ->
+                            item {
+                                Column(Modifier.padding(16.dp).fillMaxWidth().clip(SaltTheme.shapes.medium)
+                                    .background(SaltTheme.colors.highlight.copy(alpha=.11f)).clickable { onOpenArtist(artist) }.padding(16.dp)) {
+                                    Text("最佳匹配 · 歌手", color = SaltTheme.colors.highlight, fontSize = 12.sp)
+                                    Text(artist.name + "  ›", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
                     if (state.isSearching) {
                         item {
                             Text(
