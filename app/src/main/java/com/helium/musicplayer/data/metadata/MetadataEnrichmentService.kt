@@ -4,6 +4,7 @@ import com.helium.musicplayer.core.model.ArtistEnrichment
 import com.helium.musicplayer.core.model.Lyrics
 import com.helium.musicplayer.core.model.Track
 import com.helium.musicplayer.data.AppPreferences
+import com.helium.musicplayer.core.model.Album
 import com.helium.musicplayer.data.db.ArtistMetadataEnrichmentEntity
 import com.helium.musicplayer.data.db.LibraryCacheDao
 import com.helium.musicplayer.data.db.TrackMetadataEnrichmentEntity
@@ -12,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -1035,6 +1037,74 @@ class MetadataEnrichmentService(
             ?: best.pictureMedium?.takeIf { it.isNotBlank() }
     }
 
+    suspend fun albumInfo(album: Album, prefs: AppPreferences, refresh: Boolean = false): AlbumInfo? =
+        withContext(Dispatchers.IO) {
+            val cache = appContext?.getSharedPreferences("album_info", 0)
+            val key = listOf(album.sourceId, album.id, album.artist, album.title, album.year).joinToString("\u0000")
+            val cached = cache?.getString(key, null)?.let {
+                runCatching { json.decodeFromString(AlbumInfo.serializer(), it) }.getOrNull()
+            }
+            if (prefs.offlineModeEnabled || !prefs.metadataEnrichEnabled || (!refresh && cached != null))
+                return@withContext cached
+            val title = normalized(album.title)
+            val artist = normalized(album.artist)
+            if (title.isBlank() || artist.isBlank()) return@withContext cached
+
+            fun quoted(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+            val release = if (prefs.enrichUseMusicBrainz) runCatching {
+                val url = "$musicBrainzBaseUrl/ws/2/release/".toHttpUrlOrNull()?.newBuilder()
+                    ?.addQueryParameter("query", "release:${quoted(album.title)} AND artist:${quoted(album.artist)}")
+                    ?.addQueryParameter("fmt", "json")?.addQueryParameter("limit", "10")?.build()
+                url?.let { objects(it.toString(), "releases") }?.firstOrNull { row ->
+                    val names = (row["artist-credit"] as? JsonArray)?.mapNotNull { it as? JsonObject }
+                    val year = row.field("date").take(4).toIntOrNull()
+                    normalized(row.field("title")) == title &&
+                        names?.any { credit ->
+                            val name = credit.field("name").ifBlank {
+                                (credit["artist"] as? JsonObject)?.field("name").orEmpty()
+                            }
+                            normalized(name) == artist
+                        } == true &&
+                        (album.year == null || album.year <= 0 || album.year == year)
+                }
+            }.getOrNull() else null
+
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            val summary = if (prefs.enrichUseWikipedia) runCatching {
+                val page = URLEncoder.encode(album.title.trim().replace(' ', '_'), "UTF-8")
+                listOf(page + "_(专辑)", page).firstNotNullOfOrNull { name ->
+                    val raw = executeGet("$zhWikiBaseUrl/api/rest_v1/page/summary/$name") ?: return@firstNotNullOfOrNull null
+                    val row = json.parseToJsonElement(raw).jsonObject
+                    row.field("extract").trim().takeIf {
+                        val intro = normalized(it.take(160))
+                        val pageTitle = normalized(row.field("title").substringBefore(" ("))
+                        row.field("type") != "disambiguation" && pageTitle == title &&
+                            title in intro && artist in intro && ("专辑" in intro || "单曲" in intro)
+                    }?.let { it to row.field("title").ifBlank { album.title } }
+                }
+            }.getOrNull() else null
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (release == null && summary == null) return@withContext cached
+            val group = release?.get("release-group") as? JsonObject
+            val labels = (release?.get("label-info") as? JsonArray)?.mapNotNull {
+                ((it as? JsonObject)?.get("label") as? JsonObject)?.field("name")?.takeIf(String::isNotBlank)
+            }
+            val info = AlbumInfo(
+                date = release?.field("date").orEmpty(),
+                label = labels?.distinct()?.joinToString("、").orEmpty(),
+                type = when (val type = group?.field("primary-type")) {
+                    "Album" -> "专辑"
+                    "Single" -> "单曲"
+                    else -> type.orEmpty()
+                },
+                releaseId = release?.field("id").orEmpty(),
+                description = summary?.first ?: cached?.description.orEmpty(),
+                wikiTitle = summary?.second ?: cached?.wikiTitle.orEmpty()
+            ).let { if (release == null && cached != null) cached.copy(description = it.description, wikiTitle = it.wikiTitle) else it }
+            cache?.edit()?.putString(key, json.encodeToString(AlbumInfo.serializer(), info))?.apply()
+            info
+        }
+
     private fun fetchArtistFromWikipedia(artistName: String): Pair<String?, String?>? {
         val encoded = URLEncoder.encode(artistName.replace(' ', '_'), "UTF-8").replace("+", "%20")
         for (base in listOf(zhWikiBaseUrl, enWikiBaseUrl)) {
@@ -1045,7 +1115,7 @@ class MetadataEnrichmentService(
             val extract = dto.extract?.trim()?.takeIf { it.length >= 16 }
             val thumb = dto.thumbnail?.source?.takeIf { it.startsWith("http") }
             if (extract != null || thumb != null) {
-                return extract?.take(420) to thumb
+                return extract to thumb
             }
         }
         return null
@@ -1067,7 +1137,6 @@ class MetadataEnrichmentService(
             ?.replace(Regex("<[^>]+>"), "")
             ?.trim()
             ?.takeIf { it.length >= 12 }
-            ?.take(420)
         val img = dto.artist?.image?.lastOrNull { !it.url.isNullOrBlank() }?.url?.takeIf { it.startsWith("http") }
         return if (cleanBio != null || img != null) cleanBio to img else null
     }
@@ -1085,3 +1154,13 @@ class MetadataEnrichmentService(
         }.getOrNull()
     }
 }
+
+@Serializable
+data class AlbumInfo(
+    val date: String = "",
+    val label: String = "",
+    val type: String = "",
+    val releaseId: String = "",
+    val description: String = "",
+    val wikiTitle: String = ""
+)

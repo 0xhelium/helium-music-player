@@ -893,14 +893,14 @@ private fun AlbumsGridContent(
                 val layout = Modifier.fillMaxWidth().clip(SaltTheme.shapes.medium).clickable { onOpenAlbum(album) }
                 val info = listOfNotNull(album.artist, album.year?.toString()).joinToString(" · ")
                 if (columns == 1) Row(layout, verticalAlignment = Alignment.CenterVertically) {
-                    CoverArt(album.coverArtUrl, album.title, Modifier.size(70.dp).sharedArtwork("album:${album.id}"), cornerRadius = com.helium.musicplayer.ui.theme.LocalHeliumCorners.current.medium)
+                    CoverArt(album.displayCover(), album.title, Modifier.size(70.dp).sharedArtwork("album:${album.id}"), cornerRadius = com.helium.musicplayer.ui.theme.LocalHeliumCorners.current.medium)
                     Column(Modifier.weight(1f).padding(start = 12.dp)) {
                         Text(album.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(info, fontSize = 13.sp, color = SaltTheme.colors.subText, maxLines = 1)
                         Text("${album.songCount} 首 · ${album.sourceName}", fontSize = 12.sp, color = SaltTheme.colors.subText)
                     }
                 } else Column(layout) {
-                    CoverArt(album.coverArtUrl, album.title, Modifier.fillMaxWidth().aspectRatio(1f).sharedArtwork("album:${album.id}"),
+                    CoverArt(album.displayCover(), album.title, Modifier.fillMaxWidth().aspectRatio(1f).sharedArtwork("album:${album.id}"),
                         cacheKey = album.coverArtKey?.let { "cover:${album.sourceId}:$it" }, isAlbumPlaceholder = true,
                         cornerRadius = com.helium.musicplayer.ui.theme.LocalHeliumCorners.current.medium)
                     Text(album.title, Modifier.padding(top = 7.dp), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)

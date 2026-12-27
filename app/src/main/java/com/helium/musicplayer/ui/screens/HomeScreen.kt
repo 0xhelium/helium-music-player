@@ -419,6 +419,7 @@ fun HomeScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     items(arrivals) { entry ->
                                         val album = entry.album
+                                        val custom = album?.let { LocalAlbumArtwork.current?.get(it) }
                                         val track = entry.songs.firstOrNull()
                                         val play = {
                                             if (entry.songs.isNotEmpty()) onPlayTracks(entry.songs, 0)
@@ -433,8 +434,8 @@ fun HomeScreen(
                                             },
                                             title = if (grouped || track == null) album?.title ?: track?.album.orEmpty() else track.displayTitle,
                                             subtitle = album?.artist ?: track?.artist.orEmpty(),
-                                            coverUrl = album?.coverArtUrl ?: track?.coverArtUrl,
-                                            cacheKey = if (album?.coverArtUrl != null) album.coverArtKey?.let { "cover:${album.sourceId}:$it" }
+                                            coverUrl = custom ?: album?.coverArtUrl ?: track?.coverArtUrl,
+                                            cacheKey = if (custom != null) null else if (album?.coverArtUrl != null) album.coverArtKey?.let { "cover:${album.sourceId}:$it" }
                                                 else track?.coverArtKey?.let { "cover:${track.sourceId}:$it" },
                                             onClick = { if (album != null && grouped) onOpenAlbum(album) else play() },
                                             onPlay = play.takeIf { entry.songs.isNotEmpty() }

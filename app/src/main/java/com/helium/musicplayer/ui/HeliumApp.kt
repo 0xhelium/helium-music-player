@@ -143,6 +143,9 @@ private sealed interface SubRoute {
 @Composable
 fun HeliumApp(viewModel: HeliumViewModel) {
     val context = LocalContext.current
+    val albumArtwork = remember(context) {
+        com.helium.musicplayer.ui.screens.AlbumArtwork(context.applicationContext)
+    }
     val appScope = rememberCoroutineScope()
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
@@ -339,7 +342,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
     val songColor = com.helium.musicplayer.ui.components.artworkAccent(song?.coverArtUrl,
         song?.coverArtKey?.let { "cover:${song.sourceId}:$it" })
     val art = if (preferences.visuals.mode == 0) null else when (val route = subRouteStack.lastOrNull()) {
-        is SubRoute.AlbumDetail -> route.album.coverArtUrl
+        is SubRoute.AlbumDetail -> albumArtwork[route.album] ?: route.album.coverArtUrl
         is SubRoute.ArtistDetail -> artistDetail.enrichment?.avatarUrl ?: route.artist.coverArtUrl
         is SubRoute.PlaylistDetail -> route.playlist.coverArtUrl
         else -> null
@@ -391,6 +394,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                         activeSubRoute !is SubRoute.Tools && activeSubRoute !is SubRoute.ServerEditor
                     ) rememberGraphicsLayer() else null
                     androidx.compose.runtime.CompositionLocalProvider(LocalPlayerInset provides inset,
+                        com.helium.musicplayer.ui.screens.LocalAlbumArtwork provides albumArtwork,
                         LocalMixAction provides (pendingMix to viewModel::cancelMix)) {
                     androidx.compose.animation.SharedTransitionLayout(Modifier.fillMaxSize()) {
                     val shared = this
@@ -645,6 +649,9 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     listened = remember(recentPlayHistory) { recentPlayHistory.map { it.trackId }.toSet() },
                                     onArtist = { pushRoute(SubRoute.ArtistDetail(viewModel.openArtistForTrack(it))) },
                                     state = albumDetail,
+                                    loadInfo = viewModel::albumInfo,
+                                    enrichEnabled = preferences.metadataEnrichEnabled && (preferences.enrichUseMusicBrainz || preferences.enrichUseWikipedia),
+                                    searchCover = viewModel::searchCoverCandidates,
                                     otherAlbums = libraryState.albums,
                                     onAlbum = { album -> viewModel.openAlbum(album); pushRoute(SubRoute.AlbumDetail(album)) },
                                     currentTrackId = playbackState.currentTrack?.id,
@@ -672,6 +679,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
 
                                 is SubRoute.ArtistDetail -> ArtistDetailScreen(
                                     state = artistDetail,
+                                    offline = isOfflineOrDisconnected,
                                     historyCounts = remember(recentPlayHistory) { recentPlayHistory.groupingBy { it.trackId }.eachCount() },
                                     onMix = viewModel::startMixFromArtist,
                                     libraryTracks = libraryState.tracks,

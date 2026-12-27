@@ -491,7 +491,7 @@ fun SearchScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     CoverArt(
-                                        url = album.coverArtUrl,
+                                        url = album.displayCover(),
                                         contentDescription = album.title,
                                         cornerRadius = 8.dp,
                                         isAlbumPlaceholder = true,

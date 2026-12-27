@@ -1118,6 +1118,9 @@ class HeliumViewModel(
         }
     }
 
+    suspend fun albumInfo(album: Album, refresh: Boolean) =
+        metadataEnrichmentService.albumInfo(album, preferences.value.copy(offlineModeEnabled = disconnected()), refresh)
+
     suspend fun searchArtistAvatarCandidates(queryName: String): List<com.helium.musicplayer.data.metadata.CoverCandidate> {
         return metadataEnrichmentService.searchArtistAvatarCandidates(queryName, preferences.value)
     }
