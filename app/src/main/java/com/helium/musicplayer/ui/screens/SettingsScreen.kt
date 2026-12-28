@@ -189,7 +189,6 @@ fun SettingsScreen(
     onToggleDynamicPlayerBg: (Boolean) -> Unit,
     onSelectReplayGainMode: (ReplayGainMode) -> Unit,
     onToggleBluetoothLyrics: (Boolean) -> Unit,
-    onToggleVivoOriginOsCard: (Boolean) -> Unit = {},
     onToggleOfflineMode: (Boolean) -> Unit,
     onToggleAutoplay: (Boolean) -> Unit,
     onToggleStartupAutoResume: (Boolean) -> Unit = {},
@@ -541,7 +540,6 @@ fun SettingsScreen(
                             append(if (preferences.startupAutoResume) "打开时接着放" else "打开时摆好暂停")
                             append(" · ")
                             append(if (preferences.autoplayEnabled) "续播 ∞ 开" else "续播 关")
-                            if (preferences.vivoOriginOsCardEnabled) append(" · 原子随身听")
                         }
                         SettingsOverviewRow(
                             icon = Icons.Rounded.PlayCircleOutline,
@@ -839,13 +837,6 @@ fun SettingsScreen(
                                 onChange = onToggleBluetoothLyrics,
                                 text = "蓝牙 / 车载歌词推送",
                                 sub = "播放同步歌词时通过媒体元数据向蓝牙耳机或车机推送实时歌词"
-                            )
-                            ItemDivider()
-                            ItemSwitcher(
-                                state = preferences.vivoOriginOsCardEnabled,
-                                onChange = onToggleVivoOriginOsCard,
-                                text = "vivo 原子随身听 / 原子岛适配",
-                                sub = "通过 vivo 私有协作协议同步歌词、当前队列、收藏与循环模式（vivo/iQOO 推荐开启）"
                             )
                             ItemDivider()
                             ItemInfo(

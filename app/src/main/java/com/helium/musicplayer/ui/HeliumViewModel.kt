@@ -1778,10 +1778,6 @@ class HeliumViewModel(
         viewModelScope.launch { configStore.setBluetoothLyricsEnabled(enabled) }
     }
 
-    fun setVivoOriginOsCardEnabled(enabled: Boolean) {
-        viewModelScope.launch { configStore.setVivoOriginOsCardEnabled(enabled) }
-    }
-
     fun setStreamCacheLimitMb(limitMb: Int) {
         viewModelScope.launch {
             configStore.setStreamCacheLimitMb(limitMb)

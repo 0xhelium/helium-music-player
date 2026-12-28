@@ -671,7 +671,6 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     onToggleDynamicPlayerBg = { viewModel.setDynamicPlayerBackground(it) },
                                     onSelectReplayGainMode = { viewModel.setReplayGainMode(it) },
                                     onToggleBluetoothLyrics = { viewModel.setBluetoothLyricsEnabled(it) },
-                                    onToggleVivoOriginOsCard = { viewModel.setVivoOriginOsCardEnabled(it) },
                                     onToggleOfflineMode = { viewModel.setOfflineModeEnabled(it) },
                                     onToggleAutoplay = { viewModel.setAutoplayEnabled(it) },
                                     onToggleStartupAutoResume = { viewModel.setStartupAutoResume(it) },

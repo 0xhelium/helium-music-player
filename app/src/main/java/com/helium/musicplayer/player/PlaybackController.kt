@@ -112,7 +112,6 @@ class PlaybackController(
     private var startupAutoResume: Boolean = false
     private var offlineModeEnabled: Boolean = false
     private var bluetoothLyricsEnabled: Boolean = false
-    private var vivoOriginOsCardEnabled: Boolean = true
     private var playbackSpeed: Float = 1.0f
     private var lastPushedBtLyric: String? = null
     private var lastVivoLyricsPushMs: Long = 0L
@@ -290,11 +289,9 @@ class PlaybackController(
         scope.launch {
             configStore.preferencesFlow.collect { prefs ->
                 val prevBt = bluetoothLyricsEnabled
-                val prevVivo = vivoOriginOsCardEnabled
                 latestPreferences = prefs
                 replayGainMode = prefs.replayGainMode
                 bluetoothLyricsEnabled = prefs.bluetoothLyricsEnabled
-                vivoOriginOsCardEnabled = prefs.vivoOriginOsCardEnabled
                 crossfadeDurationSec = prefs.crossfadeDurationSec
                 crossfadeSkipSameAlbum = prefs.crossfadeSkipSameAlbum
                 autoplayEnabled = prefs.autoplayEnabled
@@ -318,10 +315,6 @@ class PlaybackController(
                 applyReplayGain(_state.value.currentTrack)
                 if (prevBt && !bluetoothLyricsEnabled) {
                     restoreCurrentTrackMetadataTitle()
-                }
-                if (prevVivo != vivoOriginOsCardEnabled) {
-                    refreshVivoSessionMetadata()
-                    if (vivoOriginOsCardEnabled) pushVivoLyricsNow(force = true)
                 }
             }
         }
@@ -1673,9 +1666,7 @@ class PlaybackController(
     }
 
     private fun schedulePersistSnapshot() {
-        if (vivoOriginOsCardEnabled) {
-            HeliumPlaybackService.notifyVivoQueueChanged(activeQueue.size)
-        }
+        HeliumPlaybackService.notifyVivoQueueChanged(activeQueue.size)
         persistJob?.cancel()
         persistJob = scope.launch(Dispatchers.IO) {
             delay(500L)
@@ -2004,15 +1995,9 @@ class PlaybackController(
         HeliumPlaybackService.updateCurrentMediaItemMetadata(track.id) { existingMeta ->
             val updatedExtras = android.os.Bundle().apply {
                 existingMeta.extras?.let { putAll(it) }
-                if (vivoOriginOsCardEnabled) {
-                    VivoOriginOsCard.applyMetadataExtras(this, shuffleEnabled, repeatMode)
-                    if (!wholeLrc.isNullOrBlank()) {
-                        putString(VivoOriginOsCard.KEY_UCAR_LYRICS_WHOLE, wholeLrc)
-                    }
-                } else {
-                    remove(VivoOriginOsCard.KEY_SUPPORT_EVENT)
-                    remove(VivoOriginOsCard.KEY_LOOP_MODE)
-                    remove(VivoOriginOsCard.KEY_UCAR_LYRICS_WHOLE)
+                VivoOriginOsCard.applyMetadataExtras(this, shuffleEnabled, repeatMode)
+                if (!wholeLrc.isNullOrBlank()) {
+                    putString(VivoOriginOsCard.KEY_UCAR_LYRICS_WHOLE, wholeLrc)
                 }
             }
             existingMeta.buildUpon()
@@ -2025,7 +2010,6 @@ class PlaybackController(
     }
 
     private fun pushVivoLyricsNow(force: Boolean) {
-        if (!vivoOriginOsCardEnabled) return
         val now = System.currentTimeMillis()
         if (!force && now - lastVivoLyricsPushMs < VivoOriginOsCard.LYRICS_RESEND_INTERVAL_MS - 300L) {
             return
@@ -2042,15 +2026,13 @@ class PlaybackController(
 
     private fun Track.toMediaItem(): MediaItem {
         val extras = android.os.Bundle().apply {
-            if (vivoOriginOsCardEnabled) {
-                val shuffle = controller?.shuffleModeEnabled ?: _state.value.shuffleEnabled
-                val repeat = controller?.repeatMode ?: when (_state.value.repeatMode) {
-                    RepeatMode.ALL -> Player.REPEAT_MODE_ALL
-                    RepeatMode.ONE -> Player.REPEAT_MODE_ONE
-                    RepeatMode.OFF -> Player.REPEAT_MODE_OFF
-                }
-                VivoOriginOsCard.applyMetadataExtras(this, shuffle, repeat)
+            val shuffle = controller?.shuffleModeEnabled ?: _state.value.shuffleEnabled
+            val repeat = controller?.repeatMode ?: when (_state.value.repeatMode) {
+                RepeatMode.ALL -> Player.REPEAT_MODE_ALL
+                RepeatMode.ONE -> Player.REPEAT_MODE_ONE
+                RepeatMode.OFF -> Player.REPEAT_MODE_OFF
             }
+            VivoOriginOsCard.applyMetadataExtras(this, shuffle, repeat)
         }
         val metadataBuilder = MediaMetadata.Builder()
             .setTitle(title)
