@@ -3,6 +3,7 @@ package com.helium.musicplayer.ui.screens
 import com.helium.musicplayer.ui.theme.musicSurface
 
 import androidx.compose.foundation.layout.offset
+import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.foundation.background
@@ -95,6 +96,7 @@ fun HomeScreen(
     preferences: AppPreferences,
     libraryState: LibraryUiState,
     dashboardState: HomeDashboardUiState,
+    artistAvatarMap: Map<String, String> = emptyMap(),
     serverHealthMap: Map<String, ServerHealthInfo> = emptyMap(),
     isNetworkOnline: Boolean = true,
     activeMixKind: MixKind? = null,
@@ -179,11 +181,13 @@ fun HomeScreen(
         }
     }
 
+    val isDarkTheme = SaltTheme.configs.isDarkTheme
+    val connectedTint = if (isDarkTheme) Color(0xFF6BB177).copy(alpha = 0.82f) else Color(0xFF3A7D44).copy(alpha = 0.88f)
     val (statusBg, statusFg, statusIcon, statusLabel) = when (badgeState) {
         ConnectionBadgeState.CONNECTED -> Quadruple(
-            Color(0xFF2E7D32).copy(alpha = 0.14f),
-            Color(0xFF2E7D32),
-            Icons.Rounded.CloudDone,
+            connectedTint.copy(alpha = 0.14f),
+            connectedTint,
+            Icons.Outlined.CloudDone,
             "已连接"
         )
         ConnectionBadgeState.SYNCING -> Quadruple(
@@ -375,6 +379,7 @@ fun HomeScreen(
                                             pair.forEach { shortcut ->
                                                 RecentShortcutCard(
                                                     shortcut = shortcut,
+                                                    artistAvatarMap = artistAvatarMap,
                                                     onClick = {
                                                         when (shortcut) {
                                                             is RecentShortcut.ArtistShortcut -> onOpenArtist(shortcut.artist)
@@ -642,11 +647,25 @@ private fun RediscoveryCard(
 @Composable
 private fun RecentShortcutCard(
     shortcut: RecentShortcut,
+    artistAvatarMap: Map<String, String> = emptyMap(),
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val corners = LocalHeliumCorners.current
     val shape = corners.smallShape
+    val isArtist = shortcut is RecentShortcut.ArtistShortcut
+    val resolvedUrl = if (shortcut is RecentShortcut.ArtistShortcut) {
+        val key = shortcut.artist.name.trim().lowercase()
+        artistAvatarMap[key]?.takeIf { it.isNotBlank() } ?: shortcut.coverArtUrl
+    } else {
+        shortcut.coverArtUrl
+    }
+    val resolvedCacheKey = if (shortcut is RecentShortcut.ArtistShortcut) {
+        val key = shortcut.artist.name.trim().lowercase()
+        resolvedUrl?.let { "artist_avatar:$key:$it" }
+    } else {
+        shortcut.coverArtKey
+    }
     Row(
         modifier = modifier
             .bouncyClickable(onClick = onClick)
@@ -657,10 +676,11 @@ private fun RecentShortcutCard(
         if (shortcut is RecentShortcut.SmartBucketShortcut && shortcut.tracks.isNotEmpty()) {
             CoverStack(shortcut.tracks, 30.dp, 2)
         } else CoverArt(
-            url = shortcut.coverArtUrl,
-            cacheKey = shortcut.coverArtKey,
+            url = resolvedUrl,
+            cacheKey = resolvedCacheKey,
             contentDescription = shortcut.title,
-            cornerRadius = if (shortcut is RecentShortcut.ArtistShortcut) 20.dp else corners.small,
+            cornerRadius = if (isArtist) 20.dp else corners.small,
+            isArtistAvatar = isArtist,
             modifier = Modifier.size(40.dp)
         )
         Spacer(modifier = Modifier.width(8.dp))

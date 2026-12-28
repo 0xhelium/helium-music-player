@@ -187,6 +187,25 @@ fun HeliumApp(viewModel: HeliumViewModel) {
     var subRouteStack by remember { mutableStateOf<List<SubRoute>>(emptyList()) }
     var locateRequest by remember { mutableStateOf(0) }
     var currentSongVisible by remember { mutableStateOf(false) }
+    var libraryTrackListScrolling by remember { mutableStateOf(false) }
+    var showLocateFabByScroll by remember { mutableStateOf(false) }
+    LaunchedEffect(libraryTrackListScrolling) {
+        if (libraryTrackListScrolling) {
+            showLocateFabByScroll = true
+        } else if (showLocateFabByScroll) {
+            kotlinx.coroutines.delay(2500L)
+            showLocateFabByScroll = false
+        }
+    }
+    val homePlayerCardVisible by remember(homeListState, playbackState.currentTrack?.id) {
+        androidx.compose.runtime.derivedStateOf {
+            playbackState.currentTrack != null &&
+                homeListState.layoutInfo.visibleItemsInfo.any { it.key == "home_feature" }
+        }
+    }
+    val hideMiniPlayerForHomeCard = subRouteStack.isEmpty() &&
+        mainPagerState.currentPage == MainTab.HOME.ordinal &&
+        homePlayerCardVisible
     var openingDrag by remember { mutableFloatStateOf(0f) }
     var requestQueue by remember { mutableStateOf(false) }
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
@@ -842,6 +861,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                         preferences = preferences,
                                         libraryState = libraryState,
                                         dashboardState = homeDashboardState,
+                                        artistAvatarMap = artistAvatarMap,
                                         serverHealthMap = serverHealthMap,
                                         isNetworkOnline = networkStatus.isOnline,
                                         activeMixKind = activeMixKind,
@@ -885,6 +905,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     MainTab.LIBRARY -> LibraryScreen(
                                         locateRequest = locateRequest,
                                         onVisibleSong = { currentSongVisible = it },
+                                        onTrackListScrolling = { libraryTrackListScrolling = it },
                                         preferences = preferences,
                                         libraryState = libraryState,
                                         artistAvatarMap = artistAvatarMap,
@@ -987,19 +1008,34 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                             .fillMaxWidth()
                             .padding(bottom = if (fused) 0.dp else 2.dp)
                     ) {
-                        // Stack above the actual bar and recovery strip, including when mini lyrics are visible.
-                        if (!currentSongVisible && subRouteStack.isEmpty() && mainPagerState.currentPage == MainTab.LIBRARY.ordinal &&
+                        // Option A: show locate FAB only during/briefly after scrolling (auto-fades after 2.5s)
+                        val shouldShowLocateFab = showLocateFabByScroll &&
+                            !currentSongVisible &&
+                            subRouteStack.isEmpty() &&
+                            mainPagerState.currentPage == MainTab.LIBRARY.ordinal &&
                             playbackState.currentTrack != null &&
                             (libraryState.selectedTab == LibraryTab.TRACKS || libraryState.selectedTab == LibraryTab.STARRED)
+                        AnimatedVisibility(
+                            visible = shouldShowLocateFab,
+                            enter = fadeIn(tween(150)) + androidx.compose.animation.scaleIn(tween(150), initialScale = 0.85f),
+                            exit = fadeOut(tween(260)) + androidx.compose.animation.scaleOut(tween(220), targetScale = 0.85f),
+                            modifier = Modifier.align(Alignment.End).padding(end = 14.dp, bottom = 8.dp)
                         ) {
                             androidx.compose.material3.SmallFloatingActionButton(
-                                onClick = { locateRequest++ },
-                                modifier = Modifier.align(Alignment.End).padding(end = 16.dp, bottom = 8.dp),
+                                onClick = {
+                                    locateRequest++
+                                    showLocateFabByScroll = false
+                                },
+                                modifier = Modifier.size(40.dp).graphicsLayer { alpha = 0.92f },
                                 shape = androidx.compose.foundation.shape.CircleShape,
                                 containerColor = SaltTheme.colors.highlight,
                                 contentColor = SaltTheme.colors.onHighlight
                             ) {
-                                Icon(Icons.Rounded.MyLocation, contentDescription = "定位到正在播放")
+                                Icon(
+                                    imageVector = Icons.Rounded.MyLocation,
+                                    contentDescription = "定位到正在播放",
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         }
                         androidx.compose.animation.AnimatedVisibility(
@@ -1053,7 +1089,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                         }
 
                         androidx.compose.animation.AnimatedVisibility(
-                            visible = playbackState.currentTrack != null && subRouteStack.lastOrNull() !is SubRoute.ServerEditor && subRouteStack.lastOrNull() !is SubRoute.Tools,
+                            visible = playbackState.currentTrack != null && !hideMiniPlayerForHomeCard && subRouteStack.lastOrNull() !is SubRoute.ServerEditor && subRouteStack.lastOrNull() !is SubRoute.Tools,
                             enter = slideInVertically(
                                 animationSpec = MotionTokens.pageOffsetSpring,
                                 initialOffsetY = { it / 2 }

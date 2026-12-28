@@ -197,9 +197,11 @@ fun FavoriteAlbumsScreen(
                         .clickable { onOpenAlbum(album) }
                 ) {
                     Box(modifier = Modifier.fillMaxWidth().aspectRatio(1f)) {
+                        val coverUrl = album.displayCover()
+                        val isCustomCover = coverUrl != album.coverArtUrl
                         CoverArt(
-                            url = album.displayCover(),
-                            cacheKey = album.coverArtKey?.let { "cover:${album.sourceId}:$it" },
+                            url = coverUrl,
+                            cacheKey = if (isCustomCover) null else album.coverArtKey?.let { "cover:${album.sourceId}:$it" },
                             contentDescription = album.title,
                             cornerRadius = 12.dp,
                             isAlbumPlaceholder = true,
@@ -277,8 +279,9 @@ fun FavoriteArtistsScreen(
             contentPadding = PaddingValues(top = 6.dp, bottom = LocalPlayerInset.current)
         ) {
             itemsIndexed(artists, key = { _, a -> a.id }) { idx, artist ->
-                val avatarUrl = artist.coverArtUrl?.takeIf { it.isNotBlank() }
-                    ?: artistAvatarMap[artist.name.trim().lowercase()]
+                val artistKey = artist.name.trim().lowercase()
+                val avatarUrl = artistAvatarMap[artistKey]?.takeIf { it.isNotBlank() }
+                    ?: artist.coverArtUrl?.takeIf { it.isNotBlank() }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -288,9 +291,10 @@ fun FavoriteArtistsScreen(
                 ) {
                     CoverArt(
                         url = avatarUrl,
-                        cacheKey = artist.coverArtKey?.let { "cover:${artist.sourceId}:$it" },
+                        cacheKey = avatarUrl?.let { "artist_avatar:$artistKey:$it" },
                         contentDescription = artist.name,
                         cornerRadius = 28.dp,
+                        isArtistAvatar = true,
                         modifier = Modifier.size(54.dp).clip(CircleShape)
                     )
                     Spacer(modifier = Modifier.width(14.dp))

@@ -129,6 +129,7 @@ private enum class TrackFilterOption(val label: String) {
 fun LibraryScreen(
     locateRequest: Int,
     onVisibleSong: (Boolean) -> Unit,
+    onTrackListScrolling: (Boolean) -> Unit = {},
     preferences: AppPreferences,
     libraryState: LibraryUiState,
     artistAvatarMap: Map<String, String> = emptyMap(),
@@ -331,6 +332,7 @@ fun LibraryScreen(
                             locateRequest = locateRequest,
                             onVisibleSong = onVisibleSong,
                             onScrolled = { compactHeader = it },
+                            onScrollingChanged = onTrackListScrolling,
                             detailed = preferences.detailedRows,
                             showSource = preferences.detailedRows || preferences.selectedSourceFilter == AppPreferences.SOURCE_FILTER_ALL,
                             onRetrySync = onRefresh,
@@ -398,6 +400,7 @@ fun LibraryScreen(
                             locateRequest = locateRequest,
                             onVisibleSong = onVisibleSong,
                             onScrolled = { compactHeader = it },
+                            onScrollingChanged = onTrackListScrolling,
                             detailed = preferences.detailedRows,
                             showSource = preferences.detailedRows || preferences.selectedSourceFilter == AppPreferences.SOURCE_FILTER_ALL,
                             onRetrySync = onRefresh,
@@ -445,6 +448,7 @@ fun LibraryScreen(
 @Composable
 private fun TracksListContent(
     onScrolled: (Boolean) -> Unit,
+    onScrollingChanged: (Boolean) -> Unit = {},
     detailed: Boolean,
     showSource: Boolean,
     locateRequest: Int,
@@ -536,6 +540,9 @@ private fun TracksListContent(
     LaunchedEffect(listState) {
         androidx.compose.runtime.snapshotFlow { listState.firstVisibleItemIndex > 1 }.collect { onScrolled(it) }
     }
+    LaunchedEffect(listState) {
+        androidx.compose.runtime.snapshotFlow { listState.isScrollInProgress }.collect { onScrollingChanged(it) }
+    }
     LaunchedEffect(listState, currentTrackId) {
         androidx.compose.runtime.snapshotFlow {
             val layout = listState.layoutInfo
@@ -543,7 +550,7 @@ private fun TracksListContent(
                 it.offset + it.size <= layout.viewportEndOffset - layout.afterContentPadding }
         }.collect { onVisibleSong(it) }
     }
-    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { onVisibleSong(false); onScrolled(false) } }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { onVisibleSong(false); onScrolled(false); onScrollingChanged(false) } }
     var flash by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(flash) { if (flash != null) { kotlinx.coroutines.delay(850); flash = null } }
 
@@ -1077,7 +1084,13 @@ private fun ArtistsListContent(
                 val url = artistAvatarMap[artist.name.trim().lowercase()] ?: artist.coverArtUrl
                 LaunchedEffect(artist.id) { if (url.isNullOrBlank()) onEnsureArtistAvatar(artist) }
                 Column(Modifier.clickable { onOpenArtist(artist) }.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    CoverArt(url, artist.name, Modifier.fillMaxWidth().aspectRatio(1f).clip(androidx.compose.foundation.shape.CircleShape))
+                    CoverArt(
+                        url = url,
+                        contentDescription = artist.name,
+                        cacheKey = url?.let { "artist_avatar:${artist.name.trim().lowercase()}:$it" },
+                        isArtistAvatar = true,
+                        modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(androidx.compose.foundation.shape.CircleShape)
+                    )
                     Text(artist.name, Modifier.padding(top = 7.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
                 }
             }
@@ -1113,6 +1126,7 @@ private fun ArtistsListContent(
                                 cacheKey = "artist_avatar:$artistKey:$avatarUrl",
                                 contentDescription = artist.name,
                                 cornerRadius = 22.dp,
+                                isArtistAvatar = true,
                                 modifier = Modifier.size(44.dp)
                             )
                         } else {

@@ -2,6 +2,7 @@ package com.helium.musicplayer.ui.screens
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,7 +31,7 @@ import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.DashboardCustomize
-import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.GridView
@@ -91,6 +92,7 @@ private data class WeeklyFootprintSnapshot(
     val totalMinutes: Long,
     val songCount: Int,
     val dailyMinutes: List<Long>,
+    val dayLabels: List<String>,
     val topCoverUrl: String?,
     val topCoverKey: String?
 )
@@ -103,6 +105,11 @@ private fun computeWeeklyFootprint(history: List<PlayHistoryEntity>): WeeklyFoot
     var totalMs = 0L
     var count = 0
     val coverCounts = LinkedHashMap<Pair<String, String?>, Int>()
+    val weekdayChars = listOf("一", "二", "三", "四", "五", "六", "日")
+    val labels = (0..6).map { offset ->
+        val dow = startDate.plusDays(offset.toLong()).dayOfWeek.value
+        weekdayChars[(dow - 1).coerceIn(0, 6)]
+    }
 
     for (entry in history) {
         val date = Instant.ofEpochMilli(entry.playedAtMs).atZone(zone).toLocalDate()
@@ -127,6 +134,7 @@ private fun computeWeeklyFootprint(history: List<PlayHistoryEntity>): WeeklyFoot
         totalMinutes = totalMs / 60_000L,
         songCount = count,
         dailyMinutes = dailyMs.map { it / 60_000L },
+        dayLabels = labels,
         topCoverUrl = topCover?.first,
         topCoverKey = topCover?.second
     )
@@ -265,7 +273,7 @@ fun PlaylistsTabScreen(
                         modifier = Modifier.weight(1f)
                     )
                     QuickSpaceEntry(
-                        icon = Icons.Rounded.DownloadDone,
+                        icon = Icons.Rounded.Download,
                         label = "离线下载",
                         count = offlineDownloadCount,
                         iconTint = Color(0xFFB88446),
@@ -310,13 +318,13 @@ fun PlaylistsTabScreen(
                             var filterOpen by remember { mutableStateOf(false) }
                             IconButton(
                                 onClick = { filterOpen = true },
-                                modifier = Modifier.size(40.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.FilterList,
                                     contentDescription = "按来源筛选",
                                     tint = if (selectedSource != null) SaltTheme.colors.highlight else SaltTheme.colors.subText,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(21.dp)
                                 )
                             }
                             DropdownMenu(
@@ -343,13 +351,13 @@ fun PlaylistsTabScreen(
                             grid = !grid
                             prefs.edit().putBoolean("grid", grid).apply()
                         },
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
                             imageVector = if (grid) Icons.AutoMirrored.Rounded.FormatListBulleted else Icons.Rounded.GridView,
                             contentDescription = if (grid) "切换列表视图" else "切换网格视图",
                             tint = SaltTheme.colors.subText,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(21.dp)
                         )
                     }
                 }
@@ -718,9 +726,10 @@ private fun MusicFootprintBannerCard(
     val shape = RoundedCornerShape(18.dp)
     val hasCover = !snapshot.topCoverUrl.isNullOrBlank()
     val primaryTextColor = if (hasCover) Color.White else SaltTheme.colors.text
-    val subTextColor = if (hasCover) Color.White.copy(alpha = 0.78f) else SaltTheme.colors.subText
-    val barActiveColor = if (hasCover) Color.White.copy(alpha = 0.90f) else highlight
-    val barMutedColor = if (hasCover) Color.White.copy(alpha = 0.28f) else SaltTheme.colors.stroke
+    val subTextColor = if (hasCover) Color.White.copy(alpha = 0.80f) else SaltTheme.colors.subText
+    val barActiveColor = if (hasCover) Color.White.copy(alpha = 0.92f) else highlight
+    val barMutedColor = if (hasCover) Color.White.copy(alpha = 0.40f) else SaltTheme.colors.subText.copy(alpha = 0.30f)
+    val borderColor = if (hasCover) Color.White.copy(alpha = 0.12f) else SaltTheme.colors.stroke.copy(alpha = 0.65f)
 
     val durationText = remember(snapshot.totalMinutes) {
         val hours = snapshot.totalMinutes / 60L
@@ -752,6 +761,7 @@ private fun MusicFootprintBannerCard(
                     )
                 )
             )
+            .border(0.5.dp, borderColor, shape)
     ) {
         if (hasCover) {
             CoverArt(
@@ -761,7 +771,7 @@ private fun MusicFootprintBannerCard(
                 cornerRadius = 0.dp,
                 modifier = Modifier
                     .fillMaxSize()
-                    .blur(24.dp)
+                    .blur(26.dp)
             )
             Box(
                 modifier = Modifier
@@ -769,9 +779,9 @@ private fun MusicFootprintBannerCard(
                     .background(
                         Brush.horizontalGradient(
                             colors = listOf(
-                                Color.Black.copy(alpha = 0.62f),
-                                Color.Black.copy(alpha = 0.44f),
-                                Color.Black.copy(alpha = 0.56f)
+                                Color.Black.copy(alpha = 0.68f),
+                                Color.Black.copy(alpha = 0.56f),
+                                Color.Black.copy(alpha = 0.66f)
                             )
                         )
                     )
@@ -826,29 +836,46 @@ private fun MusicFootprintBannerCard(
 
             Spacer(modifier = Modifier.width(12.dp))
 
-            // 简约七日听歌时长柱状图
-            Canvas(
-                modifier = Modifier
-                    .width(96.dp)
-                    .height(54.dp)
+            // 简约七日听歌时长柱状图 + 星期缩写
+            Column(
+                modifier = Modifier.width(106.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                val values = snapshot.dailyMinutes
-                val maxVal = (values.maxOrNull() ?: 0L).coerceAtLeast(1L)
-                val barCount = 7
-                val slotWidth = size.width / barCount
-                val barWidth = (slotWidth * 0.48f).coerceIn(4.dp.toPx(), 8.dp.toPx())
-                val minHeight = 5.dp.toPx()
-                for (i in 0 until barCount) {
-                    val v = values.getOrElse(i) { 0L }
-                    val ratio = if (v > 0L) (v.toFloat() / maxVal.toFloat()).coerceIn(0.16f, 1f) else 0f
-                    val h = if (v > 0L) (size.height * ratio).coerceAtLeast(minHeight) else minHeight
-                    val left = i * slotWidth + (slotWidth - barWidth) / 2f
-                    drawRoundRect(
-                        color = if (v > 0L) barActiveColor else barMutedColor,
-                        topLeft = Offset(left, size.height - h),
-                        size = Size(barWidth, h),
-                        cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
-                    )
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                ) {
+                    val values = snapshot.dailyMinutes
+                    val maxVal = (values.maxOrNull() ?: 0L).coerceAtLeast(1L)
+                    val barCount = 7
+                    val slotWidth = size.width / barCount
+                    val barWidth = (slotWidth * 0.44f).coerceIn(4.dp.toPx(), 7.dp.toPx())
+                    val minHeight = 4.5.dp.toPx()
+                    for (i in 0 until barCount) {
+                        val v = values.getOrElse(i) { 0L }
+                        val ratio = if (v > 0L) (v.toFloat() / maxVal.toFloat()).coerceIn(0.20f, 1f) else 0f
+                        val h = if (v > 0L) (size.height * ratio).coerceAtLeast(minHeight) else minHeight
+                        val left = i * slotWidth + (slotWidth - barWidth) / 2f
+                        drawRoundRect(
+                            color = if (v > 0L) barActiveColor else barMutedColor,
+                            topLeft = Offset(left, size.height - h),
+                            size = Size(barWidth, h),
+                            cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                        )
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    snapshot.dayLabels.forEachIndexed { idx, label ->
+                        Text(
+                            text = label,
+                            fontSize = 9.sp,
+                            color = if (idx == 6) primaryTextColor.copy(alpha = 0.85f) else subTextColor.copy(alpha = 0.68f),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
@@ -871,7 +898,7 @@ private fun PlaylistLightweightRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onOpen)
-            .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            .padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         PlaylistArt(
@@ -906,7 +933,7 @@ private fun PlaylistLightweightRow(
             var menu by remember(playlist.id) { mutableStateOf(false) }
             IconButton(
                 onClick = { menu = true },
-                modifier = Modifier.size(44.dp)
+                modifier = Modifier.size(48.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,

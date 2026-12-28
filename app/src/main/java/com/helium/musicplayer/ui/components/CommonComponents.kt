@@ -93,6 +93,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import coil.compose.SubcomposeAsyncImage
+import coil.compose.SubcomposeAsyncImageContent
 import com.helium.musicplayer.core.model.PlaybackUiState
 import com.helium.musicplayer.core.model.Playlist
 import com.helium.musicplayer.core.model.SourceType
@@ -188,17 +189,21 @@ fun CoverArt(
     cacheKey: String? = null,
     cornerRadius: Dp = 6.dp,
     isAlbumPlaceholder: Boolean = false,
+    isArtistAvatar: Boolean = false,
     imageAlignment: Alignment = Alignment.Center,
     scale: ContentScale = ContentScale.Crop
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val isDark = SaltTheme.configs.isDarkTheme
     val shape = RoundedCornerShape(cornerRadius)
     val label = contentDescription.orEmpty().trim()
     val monogram = label.firstOrNull()?.uppercaseChar()?.toString()
     val paletteIndex = remember(label) {
         if (label.isEmpty()) 0 else kotlin.math.abs(label.hashCode()) % MonogramPalettes.size
     }
-    val (cStart, cEnd) = MonogramPalettes[paletteIndex]
+    val (rawStart, rawEnd) = MonogramPalettes[paletteIndex]
+    val cStart = if (isArtistAvatar && isDark) androidx.compose.ui.graphics.lerp(rawStart, Color(0xFF1F2229), 0.45f) else rawStart
+    val cEnd = if (isArtistAvatar && isDark) androidx.compose.ui.graphics.lerp(rawEnd, Color(0xFF15171C), 0.45f) else rawEnd
 
     @Composable
     fun FallbackArtwork() {
@@ -213,8 +218,8 @@ fun CoverArt(
             if (!monogram.isNullOrBlank()) {
                 Text(
                     text = monogram,
-                    color = Color.White.copy(alpha = 0.92f),
-                    fontSize = 18.sp,
+                    color = Color.White.copy(alpha = 0.90f),
+                    fontSize = if (isArtistAvatar) 16.sp else 18.sp,
                     fontWeight = FontWeight.SemiBold
                 )
             } else {
@@ -237,13 +242,16 @@ fun CoverArt(
         if (url.isNullOrBlank()) {
             FallbackArtwork()
         } else {
-            val request = remember(url, cacheKey) {
+            val request = remember(url, cacheKey, isArtistAvatar, isDark) {
                 coil.request.ImageRequest.Builder(context)
                     .data(url)
                     .apply {
                         if (!cacheKey.isNullOrBlank()) {
                             memoryCacheKey(cacheKey)
                             diskCacheKey(cacheKey)
+                        }
+                        if (isArtistAvatar && isDark) {
+                            allowHardware(false)
                         }
                     }
                     .diskCachePolicy(coil.request.CachePolicy.ENABLED)
@@ -253,13 +261,66 @@ fun CoverArt(
             SubcomposeAsyncImage(
                 model = request,
                 contentDescription = contentDescription,
-                contentScale = scale, alignment = imageAlignment,
+                contentScale = scale,
+                alignment = imageAlignment,
                 modifier = Modifier.fillMaxSize(),
                 loading = { FallbackArtwork() },
-                error = { FallbackArtwork() }
+                error = { FallbackArtwork() },
+                success = { state ->
+                    val bitmap = (state.result.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                    val useFallback = isArtistAvatar && isDark && bitmap != null &&
+                        remember(url, bitmap) { isBrightMonochromePlaceholder(bitmap) }
+                    if (useFallback) {
+                        FallbackArtwork()
+                    } else {
+                        SubcomposeAsyncImageContent()
+                    }
+                }
             )
         }
     }
+}
+
+/**
+ * Detects Navidrome/Subsonic's built-in bright light-gray artist placeholder image
+ * (zero color saturation, predominantly >0.82 luminance, almost no dark shadows)
+ * so dark mode never renders a harsh white circle patch.
+ */
+private fun isBrightMonochromePlaceholder(bitmap: android.graphics.Bitmap): Boolean {
+    if (bitmap.isRecycled || bitmap.width < 8 || bitmap.height < 8) return false
+    return runCatching {
+        val w = bitmap.width
+        val h = bitmap.height
+        val stepX = (w / 14).coerceAtLeast(1)
+        val stepY = (h / 14).coerceAtLeast(1)
+        var total = 0
+        var bright = 0
+        var dark = 0
+        var colorful = 0
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                val px = bitmap.getPixel(x, y)
+                val r = (px shr 16) and 0xFF
+                val g = (px shr 8) and 0xFF
+                val b = px and 0xFF
+                val maxC = maxOf(r, g, b)
+                val minC = minOf(r, g, b)
+                if (maxC - minC > 18) colorful++
+                val lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+                if (lum > 0.80) bright++
+                if (lum < 0.38) dark++
+                total++
+                x += stepX
+            }
+            y += stepY
+        }
+        total > 0 &&
+            colorful.toFloat() / total < 0.03f &&
+            bright.toFloat() / total > 0.72f &&
+            dark.toFloat() / total < 0.05f
+    }.getOrDefault(false)
 }
 
 @Composable

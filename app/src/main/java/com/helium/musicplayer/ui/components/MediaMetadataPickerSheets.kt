@@ -339,17 +339,77 @@ fun CoverPickerSheet(
     var preview by remember(track.id) { mutableStateOf<CoverCandidate?>(null) }
     var filter by remember(candidates) { mutableStateOf<String?>(null) }
     preview?.let { item ->
-        androidx.compose.material3.AlertDialog(onDismissRequest = { preview = null },
-            title = { Text(item.title) },
-            text = { Column {
-                CoverArt(item.url, item.title, Modifier.fillMaxWidth().aspectRatio(1f))
-                Text(item.subtitle + " · " + item.sourceName)
-                if (albumCount > 1) androidx.compose.material3.TextButton({
-                    onAlbumCover(item.url,item.sourceName); onDismiss()
-                }) { Text("替换同专辑已加载的 $albumCount 首封面") }
-            } },
-            confirmButton = { androidx.compose.material3.TextButton({ onSelectCover(item.url, item.sourceName); onDismiss() }) { Text("仅此歌曲") } },
-            dismissButton = { androidx.compose.material3.TextButton({ preview = null }) { Text("返回") } })
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { preview = null },
+            containerColor = SaltTheme.colors.subBackground,
+            titleContentColor = SaltTheme.colors.text,
+            textContentColor = SaltTheme.colors.text,
+            shape = com.helium.musicplayer.ui.theme.LocalHeliumCorners.current.cardShape,
+            title = {
+                Text(
+                    text = item.title,
+                    color = SaltTheme.colors.text,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CoverArt(
+                        url = item.url,
+                        contentDescription = item.title,
+                        cornerRadius = 8.dp,
+                        modifier = Modifier.fillMaxWidth().aspectRatio(1f)
+                    )
+                    Text(
+                        text = listOf(item.subtitle, item.sourceName).filter { it.isNotBlank() }.joinToString(" · "),
+                        color = SaltTheme.colors.subText,
+                        fontSize = 12.sp
+                    )
+                    if (albumCount > 1) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(SaltTheme.colors.highlight.copy(alpha = 0.14f))
+                                .clickable {
+                                    onAlbumCover(item.url, item.sourceName)
+                                    onDismiss()
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "替换同专辑已加载的 $albumCount 首封面",
+                                color = SaltTheme.colors.highlight,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { onSelectCover(item.url, item.sourceName); onDismiss() }
+                ) {
+                    Text(
+                        text = "仅此歌曲",
+                        color = SaltTheme.colors.highlight,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { preview = null }) {
+                    Text(
+                        text = "返回",
+                        color = SaltTheme.colors.subText,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        )
     }
     val localImageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -509,12 +569,17 @@ fun CoverPickerSheet(
                     }
 
                     candidates.isNotEmpty() -> {
-                        androidx.compose.foundation.lazy.LazyRow {
+                        androidx.compose.foundation.lazy.LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             val sources = listOf<String?>(null) + candidates.map { it.sourceName }.distinct()
                             items(sources.size) { i ->
-                                androidx.compose.material3.TextButton({ filter = sources[i] }) {
-                                    Text((if (filter == sources[i]) "✓ " else "") + (sources[i] ?: "全部"))
-                                }
+                                val selected = filter == sources[i]
+                                FilterPill(
+                                    label = sources[i] ?: "全部",
+                                    selected = selected,
+                                    onClick = { filter = sources[i] }
+                                )
                             }
                         }
                         LazyVerticalGrid(
@@ -615,13 +680,50 @@ fun LyricsPickerSheet(
                     com.helium.musicplayer.core.model.Lyrics(plainText = raw),mode)?.plainText ?: raw
             }
         }
-        androidx.compose.material3.AlertDialog(onDismissRequest = { lyricsPreview = null },
-            title = { Text(item.title + " · " + item.sourceName) },
-            text = { Text(display, Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) },
-            confirmButton = { androidx.compose.material3.TextButton({
-                onSelectLyrics(item.syncedLyrics,item.plainLyrics,item.sourceName); onDismiss()
-            }) { Text("使用歌词") } },
-            dismissButton = { androidx.compose.material3.TextButton({ lyricsPreview = null }) { Text("返回") } })
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { lyricsPreview = null },
+            containerColor = SaltTheme.colors.subBackground,
+            titleContentColor = SaltTheme.colors.text,
+            textContentColor = SaltTheme.colors.text,
+            shape = com.helium.musicplayer.ui.theme.LocalHeliumCorners.current.cardShape,
+            title = {
+                Text(
+                    text = item.title + " · " + item.sourceName,
+                    color = SaltTheme.colors.text,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = display,
+                    color = SaltTheme.colors.text,
+                    modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        onSelectLyrics(item.syncedLyrics, item.plainLyrics, item.sourceName)
+                        onDismiss()
+                    }
+                ) {
+                    Text(
+                        text = "使用歌词",
+                        color = SaltTheme.colors.highlight,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { lyricsPreview = null }) {
+                    Text(
+                        text = "返回",
+                        color = SaltTheme.colors.subText,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        )
     }
     var isSearching by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf<String?>(null) }
