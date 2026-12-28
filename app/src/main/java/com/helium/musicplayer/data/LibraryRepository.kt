@@ -36,6 +36,8 @@ data class LibrarySnapshot(
     val artists: List<Artist> = emptyList(),
     val playlists: List<Playlist> = emptyList(),
     val starredTracks: List<Track> = emptyList(),
+    val starredAlbums: List<Album> = emptyList(),
+    val starredArtists: List<Artist> = emptyList(),
     val totalTrackCount: Int = 0,
     val totalAlbumCount: Int = 0,
     val totalArtistCount: Int = 0,
@@ -69,7 +71,7 @@ class LibraryRepository(
         return when (cfg.type) {
             SourceType.NAVIDROME -> NavidromeMusicSource(cfg, httpClient, networkMonitor)
             SourceType.JELLYFIN -> JellyfinMusicSource(cfg, httpClient, networkMonitor)
-            SourceType.WEBDAV -> WebDavMusicSource(cfg, httpClient, authStore, networkMonitor)
+            SourceType.WEBDAV -> WebDavMusicSource(cfg, httpClient, authStore, networkMonitor, cacheDao)
             SourceType.GOOGLE_DRIVE,
             SourceType.LOCAL -> localSource
         }
@@ -136,6 +138,8 @@ class LibraryRepository(
             artists = artists,
             playlists = playlists,
             starredTracks = tracks.filter { it.isStarred },
+            starredAlbums = albums.filter { it.isStarred },
+            starredArtists = artists.filter { it.isStarred },
             totalTrackCount = tracks.size,
             totalAlbumCount = albums.size,
             totalArtistCount = artists.size,
@@ -161,6 +165,8 @@ class LibraryRepository(
                 val artistsDeferred = async { source.getArtists() }
                 val playlistsDeferred = async { source.getPlaylists() }
                 val starredDeferred = async { source.getStarredTracks() }
+                val starredAlbumsDeferred = async { source.getStarredAlbums() }
+                val starredArtistsDeferred = async { source.getStarredArtists() }
 
                 val exactCounts = countsDeferred.await()
                 val tracksRes = tracksDeferred.await()
@@ -168,6 +174,8 @@ class LibraryRepository(
                 val artistsRes = artistsDeferred.await()
                 val playlistsRes = playlistsDeferred.await()
                 val starredRes = starredDeferred.await()
+                val starredAlbumsRes = starredAlbumsDeferred.await()
+                val starredArtistsRes = starredArtistsDeferred.await()
 
                 val rawTracks = if (tracksRes.isSuccess) {
                     tracksRes.getOrDefault(emptyList()).applyOfflinePaths(offlineMap)
@@ -177,14 +185,14 @@ class LibraryRepository(
                         .map { it.toDomain(offlineMap) }
                 }
                 val tracks = rawTracks.distinctBy { it.id }
-                val albums = if (albumsRes.isSuccess) {
+                val rawAlbums = if (albumsRes.isSuccess) {
                     albumsRes.getOrDefault(emptyList())
                 } else {
                     cacheDao?.getAlbums(listOf(source.sourceId))
                         .orEmpty()
                         .map { it.toDomain() }
                 }.distinctBy { it.id }
-                val artists = if (artistsRes.isSuccess) {
+                val rawArtists = if (artistsRes.isSuccess) {
                     artistsRes.getOrDefault(emptyList())
                 } else {
                     cacheDao?.getArtists(listOf(source.sourceId))
@@ -205,6 +213,26 @@ class LibraryRepository(
                         .orEmpty()
                         .map { it.toDomain(offlineMap) }
                         .filter { it.isStarred }
+                }
+                val starredAlbums = if (starredAlbumsRes.isSuccess) {
+                    starredAlbumsRes.getOrDefault(emptyList()).map { it.copy(isStarred = true) }
+                } else {
+                    rawAlbums.filter { it.isStarred }
+                }
+                val starredArtists = if (starredArtistsRes.isSuccess) {
+                    starredArtistsRes.getOrDefault(emptyList()).map { it.copy(isStarred = true) }
+                } else {
+                    rawArtists.filter { it.isStarred }
+                }
+                val starredAlbumIds = starredAlbums.mapTo(hashSetOf()) { it.id }
+                val starredArtistIds = starredArtists.mapTo(hashSetOf()) { it.id }
+                val albums = rawAlbums.map { al ->
+                    val s = al.isStarred || al.id in starredAlbumIds
+                    if (al.isStarred == s) al else al.copy(isStarred = s)
+                }
+                val artists = rawArtists.map { ar ->
+                    val s = ar.isStarred || ar.id in starredArtistIds
+                    if (ar.isStarred == s) ar else ar.copy(isStarred = s)
                 }
 
                 // Update Room cache when fetch succeeded
@@ -248,6 +276,8 @@ class LibraryRepository(
                     artists = artists,
                     playlists = playlists,
                     starredTracks = starred,
+                    starredAlbums = starredAlbums,
+                    starredArtists = starredArtists,
                     totalTrackCount = totalTracks,
                     totalAlbumCount = totalAlbums,
                     totalArtistCount = totalArtists,
@@ -268,6 +298,8 @@ class LibraryRepository(
             artists = perSourceResults.flatMap { it.artists },
             playlists = perSourceResults.flatMap { it.playlists },
             starredTracks = perSourceResults.flatMap { it.starredTracks },
+            starredAlbums = perSourceResults.flatMap { it.starredAlbums }.distinctBy { it.id },
+            starredArtists = perSourceResults.flatMap { it.starredArtists }.distinctBy { it.id },
             totalTrackCount = perSourceResults.sumOf { it.totalTrackCount },
             totalAlbumCount = perSourceResults.sumOf { it.totalAlbumCount },
             totalArtistCount = perSourceResults.sumOf { it.totalArtistCount },
@@ -476,15 +508,26 @@ class LibraryRepository(
             }
             .sortedBy { it.name.lowercase() }
 
+        val cachedStarredAlbumIds = cacheDao?.getAlbums(sources.map { it.sourceId })
+            .orEmpty().filter { it.isStarred }.mapTo(hashSetOf()) { it.id } +
+            cacheDao?.getAllLocalFavoriteAlbumIds().orEmpty()
+        val cachedStarredArtistIds = cacheDao?.getArtists(sources.map { it.sourceId })
+            .orEmpty().filter { it.isStarred }.mapTo(hashSetOf()) { it.id } +
+            cacheDao?.getAllLocalFavoriteArtistIds().orEmpty()
+        val finalAlbums = albumByKey.map { it.copy(isStarred = it.id in cachedStarredAlbumIds) }
+        val finalArtists = artists.map { it.copy(isStarred = it.id in cachedStarredArtistIds) }
+
         return LibrarySnapshot(
             tracks = combinedTracks,
-            albums = albumByKey,
-            artists = artists,
+            albums = finalAlbums,
+            artists = finalArtists,
             playlists = emptyList(),
             starredTracks = combinedTracks.filter { it.isStarred },
+            starredAlbums = finalAlbums.filter { it.isStarred },
+            starredArtists = finalArtists.filter { it.isStarred },
             totalTrackCount = combinedTracks.size,
-            totalAlbumCount = albumByKey.size,
-            totalArtistCount = artists.size,
+            totalAlbumCount = finalAlbums.size,
+            totalArtistCount = finalArtists.size,
             totalPlaylistCount = 0,
             hasMoreTracks = false,
             hasMoreAlbums = false
@@ -648,6 +691,22 @@ class LibraryRepository(
             ?: return Result.failure(IllegalStateException("找不到对应音乐源"))
         return source.setStarred(track, starred).onSuccess {
             cacheDao?.updateTrackStarred(track.id, starred)
+        }
+    }
+
+    suspend fun setAlbumStarred(album: Album, starred: Boolean): Result<Unit> {
+        val source = getSourceById(album.sourceId)
+            ?: return Result.failure(IllegalStateException("找不到对应音乐源"))
+        return source.setAlbumStarred(album, starred).onSuccess {
+            cacheDao?.updateAlbumStarred(album.id, starred)
+        }
+    }
+
+    suspend fun setArtistStarred(artist: Artist, starred: Boolean): Result<Unit> {
+        val source = getSourceById(artist.sourceId)
+            ?: return Result.failure(IllegalStateException("找不到对应音乐源"))
+        return source.setArtistStarred(artist, starred).onSuccess {
+            cacheDao?.updateArtistStarred(artist.id, starred)
         }
     }
 

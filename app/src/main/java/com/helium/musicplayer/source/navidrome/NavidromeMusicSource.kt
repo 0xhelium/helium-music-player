@@ -157,6 +157,14 @@ class NavidromeMusicSource(
         api.getStarred2().song.map { it.toTrack().copy(isStarred = true) }
     }
 
+    override suspend fun getStarredAlbums(): Result<List<Album>> = runCatching {
+        api.getStarred2().album.map { it.toAlbum().copy(isStarred = true) }
+    }
+
+    override suspend fun getStarredArtists(): Result<List<Artist>> = runCatching {
+        api.getStarred2().artist.map { it.toArtist().copy(isStarred = true) }
+    }
+
     override suspend fun search(query: String): Result<SearchResult> = runCatching {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@runCatching SearchResult()
@@ -223,6 +231,14 @@ class NavidromeMusicSource(
 
     override suspend fun setStarred(track: Track, starred: Boolean): Result<Unit> = runCatching {
         if (starred) api.star(track.remoteId) else api.unstar(track.remoteId)
+    }
+
+    override suspend fun setAlbumStarred(album: Album, starred: Boolean): Result<Unit> = runCatching {
+        if (starred) api.starAlbum(album.remoteId) else api.unstarAlbum(album.remoteId)
+    }
+
+    override suspend fun setArtistStarred(artist: Artist, starred: Boolean): Result<Unit> = runCatching {
+        if (starred) api.starArtist(artist.remoteId) else api.unstarArtist(artist.remoteId)
     }
 
     override suspend fun scrobble(track: Track, submission: Boolean): Result<Unit> = runCatching {
@@ -318,7 +334,8 @@ class NavidromeMusicSource(
             songCount = songCount,
             durationMs = duration * 1000L,
             coverArtUrl = api.buildCoverArtUrl(coverKey, 512),
-            coverArtKey = coverKey
+            coverArtKey = coverKey,
+            isStarred = !starred.isNullOrBlank()
         )
     }
 
@@ -332,7 +349,8 @@ class NavidromeMusicSource(
             name = name,
             albumCount = albumCount,
             coverArtUrl = api.buildCoverArtUrl(coverArt, 300),
-            coverArtKey = coverArt
+            coverArtKey = coverArt,
+            isStarred = !starred.isNullOrBlank()
         )
     }
 

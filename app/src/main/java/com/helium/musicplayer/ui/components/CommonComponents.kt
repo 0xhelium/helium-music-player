@@ -114,6 +114,72 @@ private val MonogramPalettes = listOf(
     Color(0xFFAD5D3B) to Color(0xFF7B3B21)
 )
 
+/**
+ * Unified large-title top navigation bar shared across 首页 / 曲库 / 我的.
+ * Spec: 64dp height, 26sp Bold title, 20dp left padding, 12dp right padding, 22dp icons in 48dp targets.
+ */
+@Composable
+fun UnifiedPageTopBar(
+    title: String,
+    modifier: Modifier = Modifier,
+    showDivider: Boolean = false,
+    actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {}
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(64.dp)
+                .padding(start = 20.dp, end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                content = actions
+            )
+        }
+        if (showDivider) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(Dp.Hairline)
+                    .background(SaltTheme.colors.stroke.copy(alpha = 0.65f))
+            )
+        }
+    }
+}
+
+@Composable
+fun TopBarActionIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    tint: Color = SaltTheme.colors.text,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.size(48.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (enabled) tint else tint.copy(alpha = 0.35f),
+            modifier = Modifier.size(22.dp)
+        )
+    }
+}
+
 @Composable
 fun CoverArt(
     url: String?,

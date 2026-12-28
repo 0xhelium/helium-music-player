@@ -1,6 +1,7 @@
 package com.helium.musicplayer.source.local
 
 import com.helium.musicplayer.core.model.LyricLine
+import com.helium.musicplayer.core.model.LyricWord
 import com.helium.musicplayer.core.model.Lyrics
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
@@ -8,13 +9,92 @@ import java.nio.charset.CodingErrorAction
 import kotlin.math.abs
 
 /**
- * Parses standard & bilingual LRC files (multi-timestamp lines, [offset:ms], and
- * same-timestamp translation lines merged into [LyricLine.secondaryText]).
+ * Parses standard, bilingual, and enhanced word-timed LRC files (multi-timestamp lines,
+ * inline `<mm:ss.xx>` karaoke word tags, `[offset:ms]`, and same-timestamp translation lines
+ * merged into [LyricLine.secondaryText]).
  */
 object LrcParser {
     private val timeTagRegex = Regex("""\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?]""")
+    private val wordTagRegex = Regex("""<(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?>""")
     private val offsetRegex = Regex("""\[offset:\s*(-?\d+)\s*]""", RegexOption.IGNORE_CASE)
     private val metadataTagRegex = Regex("""^\[[a-zA-Z]+:.*]$""")
+
+    private fun parseTimestamp(minutesRaw: String, secondsRaw: String, fractionRaw: String, offsetMs: Long): Long? {
+        val minutes = minutesRaw.toLongOrNull() ?: return null
+        val seconds = secondsRaw.toLongOrNull() ?: return null
+        val millis = when (fractionRaw.length) {
+            0 -> 0L
+            1 -> (fractionRaw.toLongOrNull() ?: 0L) * 100L
+            2 -> (fractionRaw.toLongOrNull() ?: 0L) * 10L
+            else -> fractionRaw.take(3).toLongOrNull() ?: 0L
+        }
+        return ((minutes * 60L + seconds) * 1000L + millis - offsetMs).coerceAtLeast(0L)
+    }
+
+    private fun parseEnhancedWords(rawContent: String, lineTimestampMs: Long, offsetMs: Long): Pair<String, List<LyricWord>> {
+        val tagMatches = wordTagRegex.findAll(rawContent).toList()
+        if (tagMatches.isEmpty()) {
+            return rawContent.trim() to emptyList()
+        }
+        val segments = mutableListOf<Pair<Long, String>>()
+        val leading = rawContent.substring(0, tagMatches.first().range.first)
+        if (leading.isNotEmpty()) {
+            segments += lineTimestampMs to leading
+        }
+        for (i in tagMatches.indices) {
+            val match = tagMatches[i]
+            val startMs = parseTimestamp(
+                match.groupValues[1],
+                match.groupValues[2],
+                match.groupValues[3],
+                offsetMs
+            ) ?: lineTimestampMs
+            val textStart = match.range.last + 1
+            val textEnd = tagMatches.getOrNull(i + 1)?.range?.first ?: rawContent.length
+            val chunk = rawContent.substring(textStart, textEnd)
+            segments += startMs to chunk
+        }
+        val cleanText = segments.joinToString(separator = "") { it.second }.trim()
+        if (cleanText.isEmpty()) return "" to emptyList()
+
+        // Trim leading/trailing whitespace from outer segments so words align cleanly with cleanText
+        val trimmedSegments = mutableListOf<Pair<Long, String>>()
+        var remainingLeadingTrim = true
+        for ((startMs, chunk) in segments) {
+            val value = if (remainingLeadingTrim) {
+                val t = chunk.trimStart()
+                if (t.isNotEmpty()) remainingLeadingTrim = false
+                t
+            } else {
+                chunk
+            }
+            if (value.isNotEmpty() || trimmedSegments.isNotEmpty()) {
+                trimmedSegments += startMs to value
+            }
+        }
+        while (trimmedSegments.isNotEmpty() && trimmedSegments.last().second.isBlank()) {
+            val lastStart = trimmedSegments.removeAt(trimmedSegments.lastIndex).first
+            if (trimmedSegments.isNotEmpty()) {
+                // Keep trailing timestamp as end marker by recording empty sentinel
+                trimmedSegments += lastStart to ""
+                break
+            }
+        }
+        if (trimmedSegments.isNotEmpty() && trimmedSegments.last().second.isNotEmpty()) {
+            val last = trimmedSegments.last()
+            trimmedSegments[trimmedSegments.lastIndex] = last.first to last.second.trimEnd()
+        }
+
+        val words = mutableListOf<LyricWord>()
+        for (i in trimmedSegments.indices) {
+            val (startMs, chunk) = trimmedSegments[i]
+            if (chunk.isEmpty()) continue
+            val nextStart = trimmedSegments.getOrNull(i + 1)?.first
+            val endMs = if (nextStart != null && nextStart > startMs) nextStart else startMs + 320L
+            words += LyricWord(startMs = startMs, endMs = endMs, text = chunk)
+        }
+        return cleanText to words
+    }
 
     /**
      * Automatically detects UTF-8 BOM, UTF-16 LE/BE BOM, valid UTF-8, or falls back to GB18030/GBK
@@ -60,7 +140,7 @@ object LrcParser {
         val cleanedRaw = rawText.removePrefix("\uFEFF")
 
         var offsetMs = 0L
-        val rawSynced = mutableListOf<Pair<Long, String>>()
+        val rawSynced = mutableListOf<LyricLine>()
         val plainLines = mutableListOf<String>()
 
         cleanedRaw.lineSequence().forEach { originalLine ->
@@ -75,21 +155,17 @@ object LrcParser {
 
             val matches = timeTagRegex.findAll(trimmed).toList()
             if (matches.isNotEmpty()) {
-                val lyricText = timeTagRegex.replace(trimmed, "").trim()
+                val rawLyricContent = timeTagRegex.replace(trimmed, "")
                 for (match in matches) {
-                    val minutes = match.groupValues[1].toLongOrNull() ?: continue
-                    val seconds = match.groupValues[2].toLongOrNull() ?: continue
-                    val fractionRaw = match.groupValues[3]
-                    val millis = when (fractionRaw.length) {
-                        0 -> 0L
-                        1 -> (fractionRaw.toLongOrNull() ?: 0L) * 100L
-                        2 -> (fractionRaw.toLongOrNull() ?: 0L) * 10L
-                        else -> fractionRaw.take(3).toLongOrNull() ?: 0L
-                    }
-                    val timestamp = ((minutes * 60L + seconds) * 1000L + millis - offsetMs)
-                        .coerceAtLeast(0L)
+                    val timestamp = parseTimestamp(
+                        match.groupValues[1],
+                        match.groupValues[2],
+                        match.groupValues[3],
+                        offsetMs
+                    ) ?: continue
+                    val (lyricText, words) = parseEnhancedWords(rawLyricContent, timestamp, offsetMs)
                     if (lyricText.isNotEmpty()) {
-                        rawSynced += timestamp to lyricText
+                        rawSynced += LyricLine(timestampMs = timestamp, text = lyricText, words = words)
                     }
                 }
             } else if (!metadataTagRegex.matches(trimmed)) {
@@ -97,14 +173,15 @@ object LrcParser {
             }
         }
 
-        val sorted = rawSynced.sortedBy { it.first }
+        val sorted = rawSynced.sortedBy { it.timestampMs }
         val merged = mutableListOf<LyricLine>()
-        for ((ts, text) in sorted) {
+        for (candidate in sorted) {
             val prev = merged.lastOrNull()
-            if (prev != null && abs(prev.timestampMs - ts) <= 30L && prev.secondaryText == null && prev.text != text) {
-                merged[merged.lastIndex] = prev.copy(secondaryText = text)
+            if (prev != null && abs(prev.timestampMs - candidate.timestampMs) <= 30L && prev.secondaryText == null && prev.text != candidate.text) {
+                val mergedWords = if (prev.words.isNotEmpty()) prev.words else candidate.words
+                merged[merged.lastIndex] = prev.copy(secondaryText = candidate.text, words = mergedWords)
             } else {
-                merged += LyricLine(timestampMs = ts, text = text)
+                merged += candidate
             }
         }
 

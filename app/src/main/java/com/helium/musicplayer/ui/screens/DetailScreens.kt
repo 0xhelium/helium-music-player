@@ -14,6 +14,8 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MoreVert
@@ -118,6 +120,7 @@ fun AlbumDetailScreen(
     onDeleteOffline: (String) -> Unit,
     onShowSpecs: (Track) -> Unit,
     onToggleStar: (Track) -> Unit,
+    onToggleAlbumStar: (Album) -> Unit = {},
     onStartTrackMix: (Track) -> Unit = {},
     onStartArtistMix: (String) -> Unit = {},
     modifier: Modifier = Modifier
@@ -197,35 +200,42 @@ fun AlbumDetailScreen(
                             }
                         }
 
-                        if (state.tracks.isNotEmpty()) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Button(
-                                        onClick = { onPlayTracks(state.tracks, 0) },
-                                        text = "播放全部",
-                                        type = ButtonType.Highlight,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    IconButton({ onPlayTracks(state.tracks.shuffled(), 0) }) {
-                                        Icon(Icons.Rounded.Shuffle, "随机播放", tint = SaltTheme.colors.text)
-                                    }
-                                    if (album.sourceType != SourceType.LOCAL) {
-                                        val remaining = state.tracks.filterNot { it.isDownloadedOffline || it.id in activeDownloads }
-                                        val done = state.tracks.count { it.isDownloadedOffline }
-                                        IconButton({ onDownloadAll(remaining, album.title) }, enabled = remaining.isNotEmpty()) {
-                                            when {
-                                                done == state.tracks.size -> Text("已离线", fontSize = 12.sp)
-                                                state.tracks.any { it.id in activeDownloads } -> Text("$done/${state.tracks.size}", fontSize = 11.sp)
-                                                else -> Icon(Icons.Rounded.Download, "下载专辑", tint = SaltTheme.colors.text)
-                                            }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (state.tracks.isNotEmpty()) {
+                                Button(
+                                    onClick = { onPlayTracks(state.tracks, 0) },
+                                    text = "播放全部",
+                                    type = ButtonType.Highlight,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            } else {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                            IconButton({ onToggleAlbumStar(album) }) {
+                                Icon(
+                                    imageVector = if (album.isStarred) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                    contentDescription = if (album.isStarred) "取消收藏专辑" else "收藏专辑",
+                                    tint = if (album.isStarred) Color(0xFFE05A5A) else SaltTheme.colors.text
+                                )
+                            }
+                            if (state.tracks.isNotEmpty()) {
+                                IconButton({ onPlayTracks(state.tracks.shuffled(), 0) }) {
+                                    Icon(Icons.Rounded.Shuffle, "随机播放", tint = SaltTheme.colors.text)
+                                }
+                                if (album.sourceType != SourceType.LOCAL) {
+                                    val remaining = state.tracks.filterNot { it.isDownloadedOffline || it.id in activeDownloads }
+                                    val done = state.tracks.count { it.isDownloadedOffline }
+                                    IconButton({ onDownloadAll(remaining, album.title) }, enabled = remaining.isNotEmpty()) {
+                                        when {
+                                            done == state.tracks.size -> Text("已离线", fontSize = 12.sp)
+                                            state.tracks.any { it.id in activeDownloads } -> Text("$done/${state.tracks.size}", fontSize = 11.sp)
+                                            else -> Icon(Icons.Rounded.Download, "下载专辑", tint = SaltTheme.colors.text)
                                         }
                                     }
                                 }
@@ -327,6 +337,7 @@ fun ArtistDetailScreen(
     onQueue: (Track) -> Unit,
     onNext: (Track) -> Unit,
     onStar: (Track) -> Unit,
+    onToggleArtistStar: (Artist) -> Unit = {},
     onBack: () -> Unit,
     onOpenAlbum: (Album) -> Unit,
     onRefreshArtistInfo: () -> Unit = {},
@@ -381,6 +392,17 @@ fun ArtistDetailScreen(
             IconButton(onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack,"返回",tint=Color.White) }
             if (collapsed) Text(state.artist?.name.orEmpty(),Modifier.weight(1f),color=Color.White,
                 fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
+            else Spacer(Modifier.weight(1f))
+            state.artist?.let { currentArtist ->
+                IconButton(onClick = { onToggleArtistStar(currentArtist) }) {
+                    Icon(
+                        imageVector = if (currentArtist.isStarred) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        contentDescription = if (currentArtist.isStarred) "取消收藏歌手" else "收藏歌手",
+                        tint = if (currentArtist.isStarred) Color(0xFFFF6B6B) else Color.White
+                    )
+                }
+            }
+            Spacer(Modifier.width(44.dp))
         }
         Column(Modifier.fillMaxSize().nestedScroll(scroll)) {
         val artist = state.artist

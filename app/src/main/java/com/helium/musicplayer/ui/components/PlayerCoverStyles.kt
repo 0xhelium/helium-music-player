@@ -87,6 +87,8 @@ fun StyledCoverArtView(
     coverScale: Float,
     syncedLines: List<LyricLine>,
     positionMs: Long,
+    positionMsProvider: () -> Long = { positionMs },
+    durationMs: Long = track.durationMs,
     lyricOffsetMs: Long,
     accentColor: Color,
     textColor: Color,
@@ -134,7 +136,8 @@ fun StyledCoverArtView(
                 isPlaying = isPlaying,
                 coverScale = coverScale,
                 syncedLines = syncedLines,
-                positionMs = positionMs,
+                positionMsProvider = positionMsProvider,
+                durationMs = durationMs,
                 lyricOffsetMs = lyricOffsetMs,
                 onTapCover = onTapCover,
                 modifier = modifier
@@ -156,7 +159,8 @@ fun StyledCoverArtView(
                 appearance, left, seek,
                 track = track,
                 syncedLines = syncedLines,
-                positionMs = positionMs,
+                positionMsProvider = positionMsProvider,
+                durationMs = durationMs,
                 lyricOffsetMs = lyricOffsetMs,
                 textColor = textColor,
                 subTextColor = subTextColor,
@@ -337,16 +341,19 @@ private fun ImmersiveCoverView(
     isPlaying: Boolean,
     coverScale: Float,
     syncedLines: List<LyricLine>,
-    positionMs: Long,
+    positionMsProvider: () -> Long,
+    durationMs: Long,
     lyricOffsetMs: Long,
     onTapCover: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val activeIdx = remember(syncedLines, positionMs / 250L, lyricOffsetMs) {
-        if (syncedLines.isEmpty()) -1
-        else {
-            val adj = positionMs + lyricOffsetMs
-            syncedLines.indexOfLast { it.timestampMs <= adj + 120L }
+    val activeIdx by remember(syncedLines, lyricOffsetMs) {
+        androidx.compose.runtime.derivedStateOf {
+            if (syncedLines.isEmpty()) -1
+            else {
+                val adj = positionMsProvider() + lyricOffsetMs
+                syncedLines.indexOfLast { it.timestampMs <= adj + 120L }
+            }
         }
     }
 
@@ -396,13 +403,22 @@ private fun ImmersiveCoverView(
             if (activeIdx >= 0 && syncedLines.isNotEmpty()) {
                 val cur = syncedLines[activeIdx]
                 val next = syncedLines.getOrNull(activeIdx + 1)
-                Text(
+                KaraokeLyricText(
                     text = cur.text,
-                    color = Color.White,
+                    progressProvider = {
+                        computeLyricLineProgress(
+                            line = cur,
+                            nextTimestampMs = next?.timestampMs,
+                            durationMs = durationMs,
+                            lyricTimeMs = positionMsProvider() + lyricOffsetMs
+                        )
+                    },
+                    filledColor = Color.White,
+                    unfilledColor = Color.White.copy(alpha = 0.48f),
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    textAlign = TextAlign.Start,
+                    maxLines = 2
                 )
                 val secondLine = cur.secondaryText?.takeIf { it.isNotBlank() } ?: next?.text
                 if (!secondLine.isNullOrBlank()) {
@@ -550,12 +566,19 @@ private fun CdJewelCaseCoverView(
 @Composable
 private fun LyricsFirstStageCard(
     appearance: LyricAppearance, left: Boolean, seek: (Long) -> Unit,
-    track: Track, syncedLines: List<LyricLine>, positionMs: Long, lyricOffsetMs: Long,
+    track: Track, syncedLines: List<LyricLine>, positionMsProvider: () -> Long, durationMs: Long, lyricOffsetMs: Long,
     textColor: Color, subTextColor: Color, accentColor: Color,
     onTapCover: () -> Unit, modifier: Modifier = Modifier
 ) {
-    val now = positionMs + lyricOffsetMs
-    val active = syncedLines.indexOfLast { it.timestampMs <= now + 120 }
+    val active by remember(syncedLines, lyricOffsetMs) {
+        androidx.compose.runtime.derivedStateOf {
+            if (syncedLines.isEmpty()) -1
+            else {
+                val now = positionMsProvider() + lyricOffsetMs
+                syncedLines.indexOfLast { it.timestampMs <= now + 120L }
+            }
+        }
+    }
     BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = 12.dp)) {
         val scale = androidx.compose.ui.platform.LocalDensity.current.fontScale
         val rowHeight = (appearance.size + 3) * 1.35f * scale + appearance.gap
@@ -577,10 +600,24 @@ private fun LyricsFirstStageCard(
                         seek((line.timestampMs - lyricOffsetMs).coerceAtLeast(0L))
                     }, contentAlignment = if (left) Alignment.CenterStart else Alignment.Center) {
                         if (i == active) {
-                            val end = syncedLines.getOrNull(i + 1)?.timestampMs ?: (line.timestampMs + 4000L)
-                            KaraokeLyricText(line.text, ((now - line.timestampMs).toFloat() / (end - line.timestampMs).coerceAtLeast(1L)).coerceIn(0f, 1f),
-                                accentColor, textColor.copy(alpha = 0.70f), (appearance.size + 3).sp,
-                                if (appearance.bold) FontWeight.Bold else FontWeight.Medium, align, maxLines = 1)
+                            val nextTs = syncedLines.getOrNull(i + 1)?.timestampMs
+                            KaraokeLyricText(
+                                text = line.text,
+                                progressProvider = {
+                                    computeLyricLineProgress(
+                                        line = line,
+                                        nextTimestampMs = nextTs,
+                                        durationMs = durationMs,
+                                        lyricTimeMs = positionMsProvider() + lyricOffsetMs
+                                    )
+                                },
+                                filledColor = accentColor,
+                                unfilledColor = textColor.copy(alpha = 0.70f),
+                                fontSize = (appearance.size + 3).sp,
+                                fontWeight = if (appearance.bold) FontWeight.Bold else FontWeight.Medium,
+                                textAlign = align,
+                                maxLines = 1
+                            )
                         } else Text(line.text, fontSize = appearance.size.sp, textAlign = align, maxLines = 1,
                             overflow = TextOverflow.Ellipsis, color = textColor.copy(alpha = if (kotlin.math.abs(center - i) <= 1) 0.76f else 0.48f))
                     }

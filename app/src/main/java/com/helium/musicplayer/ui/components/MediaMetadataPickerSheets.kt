@@ -77,11 +77,214 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.charset.Charset
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.text.TextLayoutResult
+import com.helium.musicplayer.core.model.LyricLine
 
 /**
- * Smooth left-to-right karaoke fill text effect using a soft-edge horizontal gradient mask.
- * Renders the completed portion in [filledColor] and the upcoming portion in [unfilledColor].
+ * Vsync-locked real-time playback position clock.
+ *
+ * Advances smoothly at display refresh rate (60/90/120Hz) using [withFrameNanos] anchored
+ * to Media3's latest [positionMs] and [playbackSpeed], immediately halts when paused or
+ * buffering, and resyncs instantaneously on seek, speed change, or track switch.
+ *
+ * Read `.value` inside a draw phase (`drawWithContent`) or `derivedStateOf` to avoid
+ * recomposing parent screens on every frame.
  */
+@Composable
+fun rememberSmoothPlaybackPositionMs(
+    positionMs: Long,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    playbackSpeed: Float,
+    durationMs: Long,
+    trackKey: Any?
+): State<Long> {
+    val smoothPos = remember(trackKey) { mutableLongStateOf(positionMs) }
+
+    LaunchedEffect(trackKey, positionMs, isPlaying, isBuffering, playbackSpeed, durationMs) {
+        val clampedBase = if (durationMs > 0L) positionMs.coerceIn(0L, durationMs) else positionMs.coerceAtLeast(0L)
+        smoothPos.longValue = clampedBase
+        if (!isPlaying || isBuffering) return@LaunchedEffect
+
+        val safeSpeed = playbackSpeed.coerceIn(0.25f, 3.0f).toDouble()
+        var anchorNanos = 0L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                if (anchorNanos == 0L) {
+                    anchorNanos = frameNanos
+                }
+                val elapsedMs = ((frameNanos - anchorNanos) / 1_000_000.0 * safeSpeed).toLong()
+                val next = clampedBase + elapsedMs
+                smoothPos.longValue = if (durationMs > 0L) next.coerceIn(0L, durationMs) else next.coerceAtLeast(0L)
+            }
+        }
+    }
+    return smoothPos
+}
+
+/**
+ * Computes normalized karaoke progress in `[0f, 1f]` for [line] at [lyricTimeMs].
+ * Uses real word-level timestamps (`LyricLine.words`) when available, and falls back to
+ * smooth line-duration estimation for standard LRC files.
+ */
+fun computeLyricLineProgress(
+    line: LyricLine,
+    nextTimestampMs: Long?,
+    durationMs: Long,
+    lyricTimeMs: Long
+): Float {
+    val words = line.words
+    if (words.isNotEmpty() && line.text.isNotEmpty()) {
+        val totalChars = words.sumOf { it.text.length }.coerceAtLeast(1)
+        var consumedChars = 0
+        for (i in words.indices) {
+            val w = words[i]
+            val wStart = w.startMs
+            val wEnd = (words.getOrNull(i + 1)?.startMs?.takeIf { it > wStart } ?: w.endMs)
+                .coerceAtLeast(wStart + 40L)
+            if (lyricTimeMs < wStart) {
+                return (consumedChars.toFloat() / totalChars).coerceIn(0f, 1f)
+            }
+            if (lyricTimeMs <= wEnd) {
+                val frac = ((lyricTimeMs - wStart).toFloat() / (wEnd - wStart)).coerceIn(0f, 1f)
+                return ((consumedChars + w.text.length * frac) / totalChars).coerceIn(0f, 1f)
+            }
+            consumedChars += w.text.length
+        }
+        return 1f
+    }
+
+    val startMs = line.timestampMs
+    val fallbackEnd = durationMs.takeIf { it > startMs } ?: (startMs + 4200L)
+    val endMs = nextTimestampMs?.takeIf { it > startMs } ?: fallbackEnd
+    val spanMs = (endMs - startMs).coerceIn(300L, 15_000L)
+    return ((lyricTimeMs - startMs).toFloat() / spanMs.toFloat()).coerceIn(0f, 1f)
+}
+
+/**
+ * Smooth frame-synced karaoke lyric text renderer.
+ *
+ * Reads [progressProvider] inside `drawWithContent` so per-frame animation requires zero
+ * Compose recomposition, and lights up wrapped multi-line lyrics sequentially in reading
+ * order (line by line, left to right) with a soft feathered gradient edge.
+ */
+@Composable
+fun KaraokeLyricText(
+    text: String,
+    progressProvider: () -> Float,
+    filledColor: Color,
+    unfilledColor: Color,
+    fontSize: TextUnit,
+    fontWeight: FontWeight = FontWeight.Bold,
+    textAlign: TextAlign = TextAlign.Center,
+    maxLines: Int = Int.MAX_VALUE,
+    modifier: Modifier = Modifier
+) {
+    var layoutResult by remember(text, fontSize, fontWeight, textAlign, maxLines) {
+        mutableStateOf<TextLayoutResult?>(null)
+    }
+
+    Text(
+        text = text,
+        color = Color.White,
+        fontSize = fontSize,
+        fontWeight = fontWeight,
+        textAlign = textAlign,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+        onTextLayout = { layoutResult = it },
+        modifier = modifier
+            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+            .drawWithContent {
+                drawContent()
+                val clamped = progressProvider().coerceIn(0f, 1f)
+                val layout = layoutResult
+                if (layout == null || layout.lineCount <= 1) {
+                    val lineLeft = layout?.getLineLeft(0) ?: 0f
+                    val lineRight = layout?.getLineRight(0) ?: size.width
+                    val lineWidth = (lineRight - lineLeft).coerceAtLeast(1f)
+                    val brush = when {
+                        clamped <= 0.0005f -> Brush.horizontalGradient(listOf(unfilledColor, unfilledColor))
+                        clamped >= 0.9995f -> Brush.horizontalGradient(listOf(filledColor, filledColor))
+                        else -> {
+                            val featherPx = (lineWidth * 0.09f).coerceIn(10f, 44f)
+                            val sweepX = lineLeft + lineWidth * clamped
+                            val startX = (sweepX - featherPx * 0.45f).coerceAtLeast(0f)
+                            val endX = (sweepX + featherPx * 0.75f).coerceAtLeast(startX + 1f)
+                            Brush.horizontalGradient(
+                                colors = listOf(filledColor, unfilledColor),
+                                startX = startX,
+                                endX = endX
+                            )
+                        }
+                    }
+                    drawRect(brush = brush, blendMode = BlendMode.SrcIn)
+                } else {
+                    // Multi-line reading-order sweep weighted by each visual line's rendered width
+                    val lineCount = layout.lineCount
+                    val lineWidths = FloatArray(lineCount) { idx ->
+                        (layout.getLineRight(idx) - layout.getLineLeft(idx)).coerceAtLeast(1f)
+                    }
+                    val totalWidth = lineWidths.sum().coerceAtLeast(1f)
+                    val targetDistance = totalWidth * clamped
+                    var accumulated = 0f
+
+                    for (idx in 0 until lineCount) {
+                        val top = layout.getLineTop(idx)
+                        val bottom = layout.getLineBottom(idx)
+                        val rectHeight = (bottom - top).coerceAtLeast(1f)
+                        val left = layout.getLineLeft(idx)
+                        val right = layout.getLineRight(idx)
+                        val width = lineWidths[idx]
+
+                        val lineProgress = ((targetDistance - accumulated) / width).coerceIn(0f, 1f)
+                        accumulated += width
+
+                        when {
+                            lineProgress <= 0.0005f -> {
+                                drawRect(
+                                    color = unfilledColor,
+                                    topLeft = Offset(0f, top),
+                                    size = Size(size.width, rectHeight),
+                                    blendMode = BlendMode.SrcIn
+                                )
+                            }
+                            lineProgress >= 0.9995f -> {
+                                drawRect(
+                                    color = filledColor,
+                                    topLeft = Offset(0f, top),
+                                    size = Size(size.width, rectHeight),
+                                    blendMode = BlendMode.SrcIn
+                                )
+                            }
+                            else -> {
+                                val featherPx = (width * 0.11f).coerceIn(10f, 44f)
+                                val sweepX = left + width * lineProgress
+                                val startX = (sweepX - featherPx * 0.45f).coerceAtLeast(0f)
+                                val endX = (sweepX + featherPx * 0.75f).coerceAtLeast(startX + 1f)
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colors = listOf(filledColor, unfilledColor),
+                                        startX = startX,
+                                        endX = endX
+                                    ),
+                                    topLeft = Offset(0f, top),
+                                    size = Size(size.width, rectHeight),
+                                    blendMode = BlendMode.SrcIn
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+    )
+}
+
 @Composable
 fun KaraokeLyricText(
     text: String,
@@ -94,37 +297,16 @@ fun KaraokeLyricText(
     maxLines: Int = Int.MAX_VALUE,
     modifier: Modifier = Modifier
 ) {
-    val clamped = progress.coerceIn(0f, 1f)
-    val feather = 0.08f
-    val stopA = (clamped - feather * 0.35f).coerceIn(0f, 1f)
-    val stopB = (clamped + feather).coerceIn(stopA + 0.001f, 1.001f).coerceAtMost(1f)
-
-    Text(
+    KaraokeLyricText(
         text = text,
-        color = Color.White,
+        progressProvider = { progress },
+        filledColor = filledColor,
+        unfilledColor = unfilledColor,
         fontSize = fontSize,
         fontWeight = fontWeight,
         textAlign = textAlign,
         maxLines = maxLines,
-        overflow = TextOverflow.Ellipsis,
         modifier = modifier
-            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-            .drawWithContent {
-                drawContent()
-                val brush = when {
-                    clamped <= 0.001f -> Brush.horizontalGradient(listOf(unfilledColor, unfilledColor))
-                    clamped >= 0.999f -> Brush.horizontalGradient(listOf(filledColor, filledColor))
-                    else -> Brush.horizontalGradient(
-                        colorStops = arrayOf(
-                            0f to filledColor,
-                            stopA to filledColor,
-                            stopB to unfilledColor,
-                            1f to unfilledColor
-                        )
-                    )
-                }
-                drawRect(brush = brush, blendMode = BlendMode.SrcIn)
-            }
     )
 }
 

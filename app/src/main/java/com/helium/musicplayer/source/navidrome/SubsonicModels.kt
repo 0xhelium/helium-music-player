@@ -93,6 +93,7 @@ data class AlbumDto(
     val duration: Long = 0L,
     val year: Int? = null,
     val genre: String? = null,
+    val starred: String? = null,
     val song: List<SongDto> = emptyList()
 )
 
@@ -112,7 +113,8 @@ data class ArtistDto(
     val id: String,
     val name: String = "未知艺术家",
     val albumCount: Int = 0,
-    val coverArt: String? = null
+    val coverArt: String? = null,
+    val starred: String? = null
 )
 
 @Serializable

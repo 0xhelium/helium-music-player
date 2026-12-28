@@ -32,7 +32,15 @@ import com.moriafly.salt.ui.SaltTheme
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ListeningTools(viewModel: HeliumViewModel, rules: List<SmartRule>, backup: Boolean, onPrompt: () -> Unit, close: () -> Unit) {
+fun ListeningTools(
+    viewModel: HeliumViewModel,
+    rules: List<SmartRule>,
+    backup: Boolean,
+    onPrompt: () -> Unit,
+    close: () -> Unit,
+    startNewRule: Boolean = false,
+    showTemplates: Boolean = false
+) {
     val resolver = LocalContext.current.contentResolver
     val saveLists = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
         if (it != null) { viewModel.transferLists(resolver, it, false); close() }
@@ -46,7 +54,7 @@ fun ListeningTools(viewModel: HeliumViewModel, rules: List<SmartRule>, backup: B
     val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
         if (it != null) { viewModel.transferHistory(resolver, it, true); close() }
     }
-    var editing by remember { mutableStateOf<SmartRule?>(null) }
+    var editing by remember(startNewRule) { mutableStateOf<SmartRule?>(if (!backup && startNewRule) SmartRule("") else null) }
     var deleting by remember { mutableStateOf<SmartRule?>(null) }
     val colors = SaltTheme.colors
     val corners = LocalHeliumCorners.current
@@ -91,11 +99,13 @@ fun ListeningTools(viewModel: HeliumViewModel, rules: List<SmartRule>, backup: B
                                 style = MaterialTheme.typography.bodySmall)
                             HorizontalDivider()
                             Text("已保存 · ${rules.size}", style = MaterialTheme.typography.titleMedium)
-                            if (rules.isEmpty()) {
+                            if (rules.isEmpty() || showTemplates) {
                                 Text("从模板开始", color = colors.subText)
-                                listOf(SmartRule("千禧年代", yearFrom = 2000, yearTo = 2009),
+                                listOf(
+                                    SmartRule("千禧年代", yearFrom = 2000, yearTo = 2009),
                                     SmartRule("离线收藏", favorites = true, offlineOnly = true),
-                                    SmartRule("新入库未听", unheard = true, order = SmartOrder.NEWEST, limit = 30)
+                                    SmartRule("新入库未听", unheard = true, order = SmartOrder.NEWEST, limit = 30),
+                                    SmartRule("无损精选", lossless = true, order = SmartOrder.PLAYS, limit = 50)
                                 ).forEach { preset ->
                                     OutlinedButton({ editing = preset }, Modifier.fillMaxWidth()) { Text(preset.name) }
                                 }

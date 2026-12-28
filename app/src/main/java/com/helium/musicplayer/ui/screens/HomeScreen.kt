@@ -67,6 +67,8 @@ import com.helium.musicplayer.ui.LibraryUiState
 import com.helium.musicplayer.ui.components.ConnectionBadgeState
 import com.helium.musicplayer.ui.components.ConnectionStatusSheet
 import com.helium.musicplayer.ui.components.CoverArt
+import com.helium.musicplayer.ui.components.TopBarActionIconButton
+import com.helium.musicplayer.ui.components.UnifiedPageTopBar
 import com.helium.musicplayer.ui.components.extractServerHost
 import com.helium.musicplayer.ui.theme.LocalHeliumCorners
 import com.helium.musicplayer.ui.theme.bouncyClickable
@@ -154,125 +156,166 @@ fun HomeScreen(
             it.sourceType == com.helium.musicplayer.core.model.SourceType.LOCAL || it.isDownloadedOffline || it.id in cachedIds }
     }
     var batch by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
-    val picks = remember(pool, history, batch, hour) {
-        val favorites = history.take(150).groupingBy { it.artist }.eachCount()
-        dailyTracks(pool, favorites, System.currentTimeMillis() / 86400000, batch)
+    var previousBatchIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val picks = remember(pool, libraryState.starredArtists, libraryState.starredAlbums, history, batch) {
+        generateRecommendedQueue(
+            pool = pool,
+            starredArtists = libraryState.starredArtists,
+            starredAlbums = libraryState.starredAlbums,
+            history = history,
+            day = System.currentTimeMillis() / 86_400_000L,
+            batch = batch,
+            previousBatchIds = previousBatchIds,
+            queueSize = 20
+        )
     }
+    val displayedPicks = remember(picks) { picks.take(3) }
     val visibleSections = remember(preferences.homeSectionOrder, preferences.hiddenHomeSections) {
         preferences.homeSectionOrder.filterNot { it in preferences.hiddenHomeSections }
     }
+    val homeScrolled by remember {
+        androidx.compose.runtime.derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 12
+        }
+    }
 
-    PullToRefreshBox(isRefreshing = libraryState.isLoading, onRefresh = onRefresh, modifier = modifier.fillMaxSize()) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .musicSurface(),
-            contentPadding = PaddingValues(bottom = com.helium.musicplayer.ui.LocalPlayerInset.current),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+    val (statusBg, statusFg, statusIcon, statusLabel) = when (badgeState) {
+        ConnectionBadgeState.CONNECTED -> Quadruple(
+            Color(0xFF2E7D32).copy(alpha = 0.14f),
+            Color(0xFF2E7D32),
+            Icons.Rounded.CloudDone,
+            "已连接"
+        )
+        ConnectionBadgeState.SYNCING -> Quadruple(
+            SaltTheme.colors.highlight.copy(alpha = 0.15f),
+            SaltTheme.colors.highlight,
+            Icons.Rounded.CloudSync,
+            "同步中"
+        )
+        ConnectionBadgeState.INTERRUPTED -> Quadruple(
+            Color(0xFFD97706).copy(alpha = 0.16f),
+            Color(0xFFD97706),
+            Icons.Rounded.CloudOff,
+            "连接中断"
+        )
+        ConnectionBadgeState.OFFLINE_MODE -> Quadruple(
+            SaltTheme.colors.highlight.copy(alpha = 0.16f),
+            SaltTheme.colors.highlight,
+            Icons.Rounded.CloudOff,
+            "离线模式"
+        )
+        ConnectionBadgeState.LOCAL_ONLY -> Quadruple(
+            SaltTheme.colors.subText.copy(alpha = 0.12f),
+            SaltTheme.colors.subText,
+            Icons.Rounded.CloudOff,
+            "仅本地"
+        )
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .musicSurface()
+    ) {
+        UnifiedPageTopBar(
+            title = "Helium",
+            showDivider = homeScrolled
         ) {
-            // 1. Top Header Bar with clickable Connection Status Pill & quick actions
-            item(key = "home_top_header") {
+            if (badgeState == ConnectionBadgeState.CONNECTED) {
+                TopBarActionIconButton(
+                    icon = statusIcon,
+                    contentDescription = statusLabel,
+                    tint = statusFg,
+                    onClick = {
+                        onProbeLatency()
+                        showConnectionSheet = true
+                    }
+                )
+            } else {
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 0.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .bouncyClickable(pressedScale = 0.94f) {
+                            onProbeLatency()
+                            showConnectionSheet = true
+                        }
+                        .padding(horizontal = 4.dp, vertical = 10.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(statusBg)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    val (statusBg, statusFg, statusIcon, statusLabel) = when (badgeState) {
-                        ConnectionBadgeState.CONNECTED -> Quadruple(
-                            Color(0xFF2E7D32).copy(alpha = 0.14f),
-                            Color(0xFF2E7D32),
-                            Icons.Rounded.CloudDone,
-                            "已连接"
-                        )
-                        ConnectionBadgeState.SYNCING -> Quadruple(
-                            SaltTheme.colors.highlight.copy(alpha = 0.15f),
-                            SaltTheme.colors.highlight,
-                            Icons.Rounded.CloudSync,
-                            "同步中"
-                        )
-                        ConnectionBadgeState.INTERRUPTED -> Quadruple(
-                            Color(0xFFD97706).copy(alpha = 0.16f),
-                            Color(0xFFD97706),
-                            Icons.Rounded.CloudOff,
-                            "连接中断"
-                        )
-                        ConnectionBadgeState.OFFLINE_MODE -> Quadruple(
-                            SaltTheme.colors.highlight.copy(alpha = 0.16f),
-                            SaltTheme.colors.highlight,
-                            Icons.Rounded.CloudOff,
-                            "离线模式"
-                        )
-                        ConnectionBadgeState.LOCAL_ONLY -> Quadruple(
-                            SaltTheme.colors.subText.copy(alpha = 0.12f),
-                            SaltTheme.colors.subText,
-                            Icons.Rounded.CloudOff,
-                            "仅本地"
-                        )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .bouncyClickable(pressedScale = 0.94f) {
-                                onProbeLatency()
-                                showConnectionSheet = true
-                            }
-                            .padding(horizontal = 6.dp, vertical = 11.dp)
-                            .clip(pillShape)
-                            .background(if (badgeState == ConnectionBadgeState.CONNECTED) Color.Transparent else statusBg)
-                            .padding(horizontal = 9.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = statusIcon,
-                            contentDescription = statusLabel.takeIf { badgeState == ConnectionBadgeState.CONNECTED },
-                            tint = statusFg,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        if (badgeState != ConnectionBadgeState.CONNECTED) Text(
-                            text = statusLabel,
-                            color = statusFg,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-
-                    Row(Modifier.weight(1f).padding(start = 10.dp).clip(pillShape)
-                        .background(SaltTheme.colors.text.copy(alpha = .065f)).clickable(onClick = onOpenSearch)
-                        .padding(horizontal = 12.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Search, null, tint = SaltTheme.colors.subText, modifier = Modifier.size(19.dp))
-                        Text("搜索歌曲、歌手、专辑", Modifier.padding(start = 8.dp), fontSize = 13.sp,
-                            color = SaltTheme.colors.subText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = "设置",
-                            tint = SaltTheme.colors.text
-                        )
-                    }
+                    Icon(
+                        imageVector = statusIcon,
+                        contentDescription = statusLabel,
+                        tint = statusFg,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = statusLabel,
+                        color = statusFg,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
                 }
             }
+            TopBarActionIconButton(
+                icon = Icons.Rounded.Search,
+                contentDescription = "搜索",
+                onClick = onOpenSearch
+            )
+            TopBarActionIconButton(
+                icon = Icons.Outlined.Settings,
+                contentDescription = "设置",
+                onClick = onOpenSettings
+            )
+        }
 
-            if (currentTrackId != null) item(key = "home_feature") { playerCard() }
+        PullToRefreshBox(
+            isRefreshing = libraryState.isLoading,
+            onRefresh = onRefresh,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = 4.dp, bottom = com.helium.musicplayer.ui.LocalPlayerInset.current),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                if (currentTrackId != null) item(key = "home_feature") { playerCard() }
 
             visibleSections.forEach { section ->
                 when (section) {
-                    HomeSectionKind.PICKS -> if (picks.isNotEmpty()) item(key = "daily") {
+                    HomeSectionKind.PICKS -> if (displayedPicks.isNotEmpty()) item(key = "daily") {
                         Column {
-                            SectionHeader(title = when(hour) {
-                                in 5..10 -> "清晨，听点喜欢的"
-                                in 11..17 -> "午后随心听"
-                                in 18..22 -> "今晚的私人推荐"
-                                else -> "夜深了，慢慢听"
-                            }, actionText = if (pool.size > 3) "换一批 ↻" else null, onActionClick = { batch++ })
+                            SectionHeader(
+                                title = when (hour) {
+                                    in 5..10 -> "清晨，听点喜欢的"
+                                    in 11..17 -> "午后随心听"
+                                    in 18..22 -> "今晚的私人推荐"
+                                    else -> "夜深了，慢慢听"
+                                },
+                                actionText = if (pool.size > 3) "换一批 ↻" else null,
+                                onActionClick = {
+                                    previousBatchIds = picks.mapTo(hashSetOf()) { it.id }
+                                    batch++
+                                }
+                            )
                             val reduce = com.helium.musicplayer.ui.theme.rememberReducedMotionEnabled()
-                            androidx.compose.animation.Crossfade(picks, animationSpec = androidx.compose.animation.core.tween(if (reduce) 0 else 270), label = "picks") { group ->
+                            androidx.compose.animation.Crossfade(
+                                targetState = displayedPicks,
+                                animationSpec = androidx.compose.animation.core.tween(if (reduce) 0 else 270),
+                                label = "picks"
+                            ) { visibleGroup ->
                                 Column {
-                                    group.forEachIndexed { i,t ->
-                                        Row(Modifier.fillMaxWidth().bouncyClickable { onPlayTracks(group,i) }.padding(horizontal = 16.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically) {
+                                    visibleGroup.forEachIndexed { i, t ->
+                                        Row(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .bouncyClickable { onPlayTracks(picks, i) }
+                                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
                                             CoverArt(t.coverArtUrl, t.displayTitle, Modifier.size(45.dp), cornerRadius = corners.small)
                                             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                                                 Text(t.displayTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -481,6 +524,7 @@ fun HomeScreen(
                 }
             }
         }
+    }
     }
 
     if (showConnectionSheet) {
@@ -728,6 +772,134 @@ private data class Quadruple<A, B, C, D>(
     val fourth: D
 )
 
+internal fun generateRecommendedQueue(
+    pool: List<Track>,
+    starredArtists: List<Artist> = emptyList(),
+    starredAlbums: List<Album> = emptyList(),
+    history: List<com.helium.musicplayer.data.db.PlayHistoryEntity> = emptyList(),
+    day: Long,
+    batch: Int,
+    previousBatchIds: Set<String> = emptySet(),
+    queueSize: Int = 20,
+    nowMs: Long = System.currentTimeMillis()
+): List<Track> {
+    val uniquePool = pool.distinctBy { it.id }
+    if (uniquePool.isEmpty() || queueSize <= 0) return emptyList()
+    val targetCount = minOf(queueSize, uniquePool.size)
+
+    val starredArtistKeys = hashSetOf<String>()
+    val starredArtistNames = hashSetOf<String>()
+    for (ar in starredArtists) {
+        starredArtistKeys += ar.id
+        starredArtistKeys += "${ar.sourceId}:${ar.remoteId}"
+        val norm = ar.name.trim().lowercase()
+        if (norm.isNotEmpty()) starredArtistNames += norm
+    }
+
+    val starredAlbumKeys = hashSetOf<String>()
+    val starredAlbumTitles = hashSetOf<String>()
+    for (al in starredAlbums) {
+        starredAlbumKeys += al.id
+        starredAlbumKeys += "${al.sourceId}:${al.remoteId}"
+        val norm = al.title.trim().lowercase()
+        if (norm.isNotEmpty()) starredAlbumTitles += "${al.sourceId}:$norm"
+    }
+
+    val historyCounts = hashMapOf<String, Int>()
+    val historyLastPlayed = hashMapOf<String, Long>()
+    val recentThresholdMs = nowMs - 86_400_000L
+    val longUnplayedThresholdMs = nowMs - 30L * 86_400_000L
+    val recentPlayedIds = hashSetOf<String>()
+
+    history.forEachIndexed { idx, entry ->
+        historyCounts[entry.trackId] = (historyCounts[entry.trackId] ?: 0) + 1
+        val prev = historyLastPlayed[entry.trackId]
+        if (prev == null || entry.playedAtMs > prev) {
+            historyLastPlayed[entry.trackId] = entry.playedAtMs
+        }
+        if (idx < 20 || entry.playedAtMs >= recentThresholdMs) {
+            recentPlayedIds += entry.trackId
+        }
+    }
+
+    val rng = kotlin.random.Random(day * 1_000_003L + batch * 9_973L + uniquePool.size)
+    val avoidPrevBatch = previousBatchIds.isNotEmpty() && uniquePool.size > 3
+
+    data class ScoredTrack(
+        val track: Track,
+        val score: Double,
+        val isUnheard: Boolean
+    )
+
+    val scored = uniquePool.map { t ->
+        var score = 0.0
+        if (t.isStarred) score += 6.0
+
+        val artistMatched = (t.artistId != null && "${t.sourceId}:${t.artistId}" in starredArtistKeys) ||
+            (t.artist.trim().lowercase() in starredArtistNames)
+        if (artistMatched) score += 5.0
+
+        val albumMatched = (t.albumId != null && "${t.sourceId}:${t.albumId}" in starredAlbumKeys) ||
+            ("${t.sourceId}:${t.album.trim().lowercase()}" in starredAlbumTitles)
+        if (albumMatched) score += 4.0
+
+        val effectivePlays = maxOf(t.playCount, historyCounts[t.id] ?: 0)
+        val effectiveLastPlayed = listOfNotNull(t.lastPlayedMs, historyLastPlayed[t.id]).maxOrNull()
+        val isUnheard = effectivePlays == 0 && effectiveLastPlayed == null
+
+        if (effectivePlays >= 3) score += 3.0
+        if (effectivePlays > 0 && effectiveLastPlayed != null && effectiveLastPlayed < longUnplayedThresholdMs) {
+            score += 2.0
+        }
+        if (isUnheard) score += 1.0
+        if (t.id in recentPlayedIds) score -= 4.0
+        if (avoidPrevBatch && t.id in previousBatchIds) score -= 9.5
+
+        // Gentle deterministic randomness so batches feel alive without breaking preference order
+        score += rng.nextDouble() * 2.8
+        ScoredTrack(t, score, isUnheard)
+    }.sortedByDescending { it.score }
+
+    val explorationPool = scored.filter { it.isUnheard }.toMutableList()
+    val mainPool = scored.toMutableList()
+    val explorationSlots = when {
+        targetCount >= 15 -> setOf(2, 7, 12, 17)
+        targetCount >= 8 -> setOf(2, 6)
+        targetCount >= 4 -> setOf(2)
+        else -> emptySet()
+    }
+
+    val pickedIds = hashSetOf<String>()
+    val result = ArrayList<Track>(targetCount)
+
+    fun pickNextFrom(candidates: MutableList<ScoredTrack>, lastArtist: String?): Track? {
+        val normLast = lastArtist?.trim()?.lowercase()
+        val diffIdx = if (!normLast.isNullOrEmpty()) {
+            candidates.indexOfFirst {
+                it.track.id !in pickedIds && it.track.artist.trim().lowercase() != normLast
+            }
+        } else {
+            candidates.indexOfFirst { it.track.id !in pickedIds }
+        }
+        val chosenIdx = if (diffIdx >= 0) diffIdx else candidates.indexOfFirst { it.track.id !in pickedIds }
+        if (chosenIdx < 0) return null
+        val chosen = candidates.removeAt(chosenIdx).track
+        pickedIds += chosen.id
+        return chosen
+    }
+
+    for (slot in 0 until targetCount) {
+        val lastArtist = result.lastOrNull()?.artist
+        val picked = if (slot in explorationSlots) {
+            pickNextFrom(explorationPool, lastArtist) ?: pickNextFrom(mainPool, lastArtist)
+        } else {
+            pickNextFrom(mainPool, lastArtist)
+        } ?: break
+        result += picked
+    }
+    return result
+}
+
 internal fun dailyTracks(pool: List<Track>, favoriteArtists: Map<String, Int>, day: Long, batch: Int): List<Track> {
     if (pool.isEmpty()) return emptyList()
     val sorted = pool.distinctBy { it.id }.shuffled(kotlin.random.Random(day))
@@ -735,5 +907,5 @@ internal fun dailyTracks(pool: List<Track>, favoriteArtists: Map<String, Int>, d
             (if (it.playCount == 0) 2 else 0) }
     val varied = sorted.distinctBy { it.artist }
     val items = varied + (sorted - varied.toSet())
-    return List(minOf(3,items.size)) { items[((batch.toLong()*3 + it) % items.size).toInt()] }
+    return List(minOf(3, items.size)) { items[((batch.toLong() * 3 + it) % items.size).toInt()] }
 }

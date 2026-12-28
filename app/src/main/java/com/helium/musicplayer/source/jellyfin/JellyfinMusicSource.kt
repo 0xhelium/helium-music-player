@@ -322,7 +322,8 @@ class JellyfinMusicSource(
                 name = item.name,
                 albumCount = item.childCount ?: 0,
                 coverArtUrl = buildImageUrl(item.id, activeToken, 300),
-                coverArtKey = item.id
+                coverArtKey = item.id,
+                isStarred = item.userData?.isFavorite == true
             )
         }
     }
@@ -404,6 +405,50 @@ class JellyfinMusicSource(
         allItems.distinctBy { it.id }.map { it.toTrack(activeToken, uid).copy(isStarred = true) }
     }
 
+    override suspend fun getStarredAlbums(): Result<List<Album>> = runCatching {
+        val (token, uid) = ensureSession()
+        val body = authorizedGet(
+            "Users/$uid/Items",
+            mapOf(
+                "IncludeItemTypes" to "MusicAlbum",
+                "Recursive" to "true",
+                "IsFavorite" to "true",
+                "Limit" to "2000"
+            )
+        )
+        val activeToken = accessToken ?: token
+        json.decodeFromString(JellyfinItemsResponse.serializer(), body)
+            .items.distinctBy { it.id }.map { it.toAlbum(activeToken).copy(isStarred = true) }
+    }
+
+    override suspend fun getStarredArtists(): Result<List<Artist>> = runCatching {
+        val (token, uid) = ensureSession()
+        val body = authorizedGet(
+            "Artists/AlbumArtists",
+            mapOf(
+                "UserId" to uid,
+                "IsFavorite" to "true",
+                "Limit" to "2000"
+            )
+        )
+        val activeToken = accessToken ?: token
+        json.decodeFromString(JellyfinItemsResponse.serializer(), body)
+            .items.distinctBy { it.id }.map { item ->
+                Artist(
+                    id = "$sourceId:${item.id}",
+                    sourceId = sourceId,
+                    sourceType = sourceType,
+                    sourceName = displayName,
+                    remoteId = item.id,
+                    name = item.name,
+                    albumCount = item.childCount ?: 0,
+                    coverArtUrl = buildImageUrl(item.id, activeToken, 300),
+                    coverArtKey = item.id,
+                    isStarred = true
+                )
+            }
+    }
+
     override suspend fun search(query: String): Result<SearchResult> = runCatching {
         val q = query.trim()
         if (q.isEmpty()) return@runCatching SearchResult()
@@ -450,9 +495,9 @@ class JellyfinMusicSource(
         }
     }
 
-    override suspend fun setStarred(track: Track, starred: Boolean): Result<Unit> = runCatching {
+    private suspend fun setFavoriteItem(remoteId: String, starred: Boolean): Result<Unit> = runCatching {
         suspend fun execute(token: String, uid: String) {
-            val url = "$resolvedBaseUrl/Users/$uid/FavoriteItems/${track.remoteId}"
+            val url = "$resolvedBaseUrl/Users/$uid/FavoriteItems/$remoteId"
             val builder = Request.Builder()
                 .url(url)
                 .header("Authorization", """$AUTH_CLIENT_HEADER, Token="$token"""")
@@ -476,6 +521,15 @@ class JellyfinMusicSource(
             }
         }
     }
+
+    override suspend fun setStarred(track: Track, starred: Boolean): Result<Unit> =
+        setFavoriteItem(track.remoteId, starred)
+
+    override suspend fun setAlbumStarred(album: Album, starred: Boolean): Result<Unit> =
+        setFavoriteItem(album.remoteId, starred)
+
+    override suspend fun setArtistStarred(artist: Artist, starred: Boolean): Result<Unit> =
+        setFavoriteItem(artist.remoteId, starred)
 
     override suspend fun resolveStreamUrl(track: Track): String? = runCatching {
         val (token, uid) = ensureSession()
@@ -535,7 +589,8 @@ class JellyfinMusicSource(
         songCount = childCount ?: 0,
         durationMs = (runTimeTicks ?: 0L) / 10_000L,
         coverArtUrl = buildImageUrl(id, token, 512),
-        coverArtKey = id
+        coverArtKey = id,
+        isStarred = userData?.isFavorite == true
     )
 
     private suspend fun Call.awaitBody(): String = suspendCancellableCoroutine { cont ->

@@ -37,10 +37,13 @@ import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -76,7 +79,9 @@ import com.helium.musicplayer.ui.components.AlphabetIndexBar
 import com.helium.musicplayer.ui.components.CoverArt
 import com.helium.musicplayer.ui.components.FilterPill
 import com.helium.musicplayer.ui.components.SourceChipBadge
+import com.helium.musicplayer.ui.components.TopBarActionIconButton
 import com.helium.musicplayer.ui.components.TrackRow
+import com.helium.musicplayer.ui.components.UnifiedPageTopBar
 import com.moriafly.salt.ui.Button
 import com.moriafly.salt.ui.ButtonType
 import com.moriafly.salt.ui.Item
@@ -170,19 +175,86 @@ fun LibraryScreen(
         if (preferences.localEnabled) add(LocalMusicSource.SOURCE_ID to "本地音乐")
         preferences.servers.filter { it.enabled }.forEach { add(it.id to it.name.ifBlank { it.type.displayLabel }) }
     }
-    androidx.compose.material3.pulltorefresh.PullToRefreshBox(libraryState.isLoading, onRefresh, modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().musicSurface()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                androidx.compose.animation.AnimatedVisibility(!compactHeader) {
-                    Text("曲库", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+    val currentSourceLabel = sources.find { it.first == preferences.selectedSourceFilter }?.second ?: "全部来源"
+    Column(modifier.fillMaxSize().musicSurface()) {
+        UnifiedPageTopBar(
+            title = "曲库",
+            showDivider = compactHeader
+        ) {
+            Box {
+                var sourceMenuOpen by remember { mutableStateOf(false) }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(SaltTheme.colors.text.copy(alpha = 0.065f))
+                        .clickable { sourceMenuOpen = true }
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = currentSourceLabel,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = SaltTheme.colors.text,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.widthIn(max = 96.dp)
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "切换来源",
+                        tint = SaltTheme.colors.subText,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
-                Box(Modifier.weight(1f)) {
-                    LibraryMenu((sources.find { it.first == preferences.selectedSourceFilter }?.second ?: "全部来源") + " ▾",
-                        sources.map { it.second }) { onSelectSourceFilter(sources[it].first) }
+                androidx.compose.material3.DropdownMenu(
+                    expanded = sourceMenuOpen,
+                    onDismissRequest = { sourceMenuOpen = false },
+                    containerColor = SaltTheme.colors.subBackground
+                ) {
+                    sources.forEach { (id, label) ->
+                        val selected = id == preferences.selectedSourceFilter
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text(if (selected) "✓  $label" else label) },
+                            onClick = {
+                                sourceMenuOpen = false
+                                onSelectSourceFilter(id)
+                            }
+                        )
+                    }
                 }
-                IconButton(onOpenSearch) { Icon(Icons.Rounded.Search, "搜索", tint = SaltTheme.colors.text) }
-                LibraryMenu("•••", listOf("添加音乐源", "同步曲库")) { if (it == 0) onAddServer() else onRefresh() }
             }
+            TopBarActionIconButton(
+                icon = Icons.Rounded.Search,
+                contentDescription = "搜索",
+                onClick = onOpenSearch
+            )
+            Box {
+                var moreOpen by remember { mutableStateOf(false) }
+                TopBarActionIconButton(
+                    icon = Icons.Rounded.MoreVert,
+                    contentDescription = "更多",
+                    onClick = { moreOpen = true }
+                )
+                androidx.compose.material3.DropdownMenu(
+                    expanded = moreOpen,
+                    onDismissRequest = { moreOpen = false },
+                    containerColor = SaltTheme.colors.subBackground
+                ) {
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text("添加音乐源") },
+                        onClick = { moreOpen = false; onAddServer() }
+                    )
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text("同步曲库") },
+                        onClick = { moreOpen = false; onRefresh() }
+                    )
+                }
+            }
+        }
+        androidx.compose.material3.pulltorefresh.PullToRefreshBox(libraryState.isLoading, onRefresh, Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
 
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
@@ -365,6 +437,7 @@ fun LibraryScreen(
                 }
             }
         }
+    }
     }
 }
 

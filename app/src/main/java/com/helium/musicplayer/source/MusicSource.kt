@@ -44,6 +44,10 @@ interface MusicSource {
 
     suspend fun getStarredTracks(): Result<List<Track>>
 
+    suspend fun getStarredAlbums(): Result<List<Album>> = Result.success(emptyList())
+
+    suspend fun getStarredArtists(): Result<List<Artist>> = Result.success(emptyList())
+
     suspend fun search(query: String): Result<SearchResult>
 
     suspend fun getLyrics(track: Track): Result<Lyrics?>
@@ -52,6 +56,10 @@ interface MusicSource {
         Result.success(emptyList())
 
     suspend fun setStarred(track: Track, starred: Boolean): Result<Unit>
+
+    suspend fun setAlbumStarred(album: Album, starred: Boolean): Result<Unit> = Result.success(Unit)
+
+    suspend fun setArtistStarred(artist: Artist, starred: Boolean): Result<Unit> = Result.success(Unit)
 
     suspend fun scrobble(track: Track, submission: Boolean): Result<Unit> = Result.success(Unit)
 

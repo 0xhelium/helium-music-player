@@ -17,6 +17,8 @@ import com.helium.musicplayer.core.model.SearchResult
 import com.helium.musicplayer.core.model.SourceType
 import com.helium.musicplayer.core.model.Track
 import com.helium.musicplayer.data.db.LibraryCacheDao
+import com.helium.musicplayer.data.db.LocalFavoriteAlbumEntity
+import com.helium.musicplayer.data.db.LocalFavoriteArtistEntity
 import com.helium.musicplayer.data.db.LocalFavoriteEntity
 import com.helium.musicplayer.source.MusicSource
 import kotlinx.coroutines.Dispatchers
@@ -100,6 +102,8 @@ class LocalMusicSource(
     private var cachedTracks: List<Track> = emptyList()
 
     private val memoryStarredIds = mutableSetOf<String>()
+    private val memoryStarredAlbumIds = mutableSetOf<String>()
+    private val memoryStarredArtistIds = mutableSetOf<String>()
 
     fun updateScanConfig(config: LocalScanConfig) {
         if (scanConfig != config) {
@@ -116,6 +120,18 @@ class LocalMusicSource(
         val dao = cacheDao ?: return memoryStarredIds
         return runCatching { dao.getAllLocalFavoriteIds().toSet() }
             .getOrDefault(memoryStarredIds)
+    }
+
+    private suspend fun loadStarredAlbumIds(): Set<String> {
+        val dao = cacheDao ?: return memoryStarredAlbumIds
+        return runCatching { dao.getLocalFavoriteAlbumIdsForSource(sourceId).toSet() }
+            .getOrDefault(memoryStarredAlbumIds)
+    }
+
+    private suspend fun loadStarredArtistIds(): Set<String> {
+        val dao = cacheDao ?: return memoryStarredArtistIds
+        return runCatching { dao.getLocalFavoriteArtistIdsForSource(sourceId).toSet() }
+            .getOrDefault(memoryStarredArtistIds)
     }
 
     /**
@@ -217,12 +233,14 @@ class LocalMusicSource(
     ): Result<List<Album>> = withContext(Dispatchers.IO) {
         runCatching {
             val tracks = ensureTracks()
+            val starredAlbums = loadStarredAlbumIds()
             val grouped = tracks
                 .groupBy { it.albumId ?: it.album }
                 .map { (albumKey, songs) ->
                     val first = songs.first()
+                    val fullId = "$sourceId:$albumKey"
                     Album(
-                        id = "$sourceId:$albumKey",
+                        id = fullId,
                         sourceId = sourceId,
                         sourceType = sourceType,
                         sourceName = displayName,
@@ -234,7 +252,8 @@ class LocalMusicSource(
                         songCount = songs.size,
                         durationMs = songs.sumOf { it.durationMs },
                         coverArtUrl = first.coverArtUrl,
-                        coverArtKey = first.coverArtKey
+                        coverArtKey = first.coverArtKey,
+                        isStarred = fullId in starredAlbums
                     )
                 }
 
@@ -267,13 +286,15 @@ class LocalMusicSource(
     override suspend fun getArtists(): Result<List<Artist>> = withContext(Dispatchers.IO) {
         runCatching {
             val tracks = ensureTracks()
+            val starredArtists = loadStarredArtistIds()
             tracks
                 .groupBy { it.artistId ?: it.artist }
                 .map { (artistKey, songs) ->
                     val first = songs.first()
                     val albumCount = songs.map { it.albumId ?: it.album }.distinct().size
+                    val fullId = "$sourceId:$artistKey"
                     Artist(
-                        id = "$sourceId:$artistKey",
+                        id = fullId,
                         sourceId = sourceId,
                         sourceType = sourceType,
                         sourceName = displayName,
@@ -281,7 +302,8 @@ class LocalMusicSource(
                         name = first.artist,
                         albumCount = albumCount,
                         coverArtUrl = first.coverArtUrl,
-                        coverArtKey = first.coverArtKey
+                        coverArtKey = first.coverArtKey,
+                        isStarred = fullId in starredArtists
                     )
                 }
                 .sortedBy { it.name.lowercase() }
@@ -325,6 +347,26 @@ class LocalMusicSource(
         runCatching {
             val starredIds = loadStarredIds()
             ensureTracks().filter { it.id in starredIds }.map { it.copy(isStarred = true) }
+        }
+    }
+
+    override suspend fun getStarredAlbums(): Result<List<Album>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val starredIds = loadStarredAlbumIds()
+            if (starredIds.isEmpty()) return@runCatching emptyList()
+            getAlbums(size = 5000, offset = 0).getOrDefault(emptyList())
+                .filter { it.id in starredIds }
+                .map { it.copy(isStarred = true) }
+        }
+    }
+
+    override suspend fun getStarredArtists(): Result<List<Artist>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val starredIds = loadStarredArtistIds()
+            if (starredIds.isEmpty()) return@runCatching emptyList()
+            getArtists().getOrDefault(emptyList())
+                .filter { it.id in starredIds }
+                .map { it.copy(isStarred = true) }
         }
     }
 
@@ -381,6 +423,38 @@ class LocalMusicSource(
                 cachedTracks = cachedTracks.map {
                     if (it.id == track.id) it.copy(isStarred = starred) else it
                 }
+            }
+        }
+
+    override suspend fun setAlbumStarred(album: Album, starred: Boolean): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (starred) {
+                    memoryStarredAlbumIds.add(album.id)
+                    cacheDao?.insertLocalFavoriteAlbum(
+                        LocalFavoriteAlbumEntity(album.id, sourceId, System.currentTimeMillis())
+                    )
+                } else {
+                    memoryStarredAlbumIds.remove(album.id)
+                    cacheDao?.deleteLocalFavoriteAlbum(album.id)
+                }
+                Unit
+            }
+        }
+
+    override suspend fun setArtistStarred(artist: Artist, starred: Boolean): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (starred) {
+                    memoryStarredArtistIds.add(artist.id)
+                    cacheDao?.insertLocalFavoriteArtist(
+                        LocalFavoriteArtistEntity(artist.id, sourceId, System.currentTimeMillis())
+                    )
+                } else {
+                    memoryStarredArtistIds.remove(artist.id)
+                    cacheDao?.deleteLocalFavoriteArtist(artist.id)
+                }
+                Unit
             }
         }
 

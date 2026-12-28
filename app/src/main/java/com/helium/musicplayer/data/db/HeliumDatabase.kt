@@ -69,6 +69,7 @@ data class CachedAlbumEntity(
     val durationMs: Long,
     val coverArtUrl: String?,
     val coverArtKey: String?,
+    val isStarred: Boolean = false,
     val cachedAt: Long
 )
 
@@ -83,6 +84,7 @@ data class CachedArtistEntity(
     val albumCount: Int,
     val coverArtUrl: String?,
     val coverArtKey: String?,
+    val isStarred: Boolean = false,
     val cachedAt: Long
 )
 
@@ -105,6 +107,20 @@ data class CachedPlaylistEntity(
 @Entity(tableName = "local_favorites")
 data class LocalFavoriteEntity(
     @PrimaryKey val trackId: String,
+    val addedAt: Long
+)
+
+@Entity(tableName = "local_favorite_albums")
+data class LocalFavoriteAlbumEntity(
+    @PrimaryKey val albumId: String,
+    val sourceId: String,
+    val addedAt: Long
+)
+
+@Entity(tableName = "local_favorite_artists")
+data class LocalFavoriteArtistEntity(
+    @PrimaryKey val artistId: String,
+    val sourceId: String,
     val addedAt: Long
 )
 
@@ -217,6 +233,9 @@ interface LibraryCacheDao {
     @Query("DELETE FROM cached_albums WHERE sourceId = :sourceId")
     suspend fun deleteAlbumsForSource(sourceId: String)
 
+    @Query("UPDATE cached_albums SET isStarred = :starred WHERE id = :albumId")
+    suspend fun updateAlbumStarred(albumId: String, starred: Boolean)
+
     @Query("SELECT * FROM cached_artists WHERE sourceId IN (:sourceIds) ORDER BY name COLLATE NOCASE ASC")
     suspend fun getArtists(sourceIds: List<String>): List<CachedArtistEntity>
 
@@ -225,6 +244,9 @@ interface LibraryCacheDao {
 
     @Query("DELETE FROM cached_artists WHERE sourceId = :sourceId")
     suspend fun deleteArtistsForSource(sourceId: String)
+
+    @Query("UPDATE cached_artists SET isStarred = :starred WHERE id = :artistId")
+    suspend fun updateArtistStarred(artistId: String, starred: Boolean)
 
     @Query("SELECT * FROM cached_playlists WHERE sourceId IN (:sourceIds) ORDER BY name COLLATE NOCASE ASC")
     suspend fun getPlaylists(sourceIds: List<String>): List<CachedPlaylistEntity>
@@ -247,6 +269,30 @@ interface LibraryCacheDao {
     // Local favorites persistence
     @Query("SELECT trackId FROM local_favorites")
     suspend fun getAllLocalFavoriteIds(): List<String>
+
+    @Query("SELECT albumId FROM local_favorite_albums")
+    suspend fun getAllLocalFavoriteAlbumIds(): List<String>
+
+    @Query("SELECT albumId FROM local_favorite_albums WHERE sourceId = :sourceId")
+    suspend fun getLocalFavoriteAlbumIdsForSource(sourceId: String): List<String>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertLocalFavoriteAlbum(item: LocalFavoriteAlbumEntity)
+
+    @Query("DELETE FROM local_favorite_albums WHERE albumId = :albumId")
+    suspend fun deleteLocalFavoriteAlbum(albumId: String)
+
+    @Query("SELECT artistId FROM local_favorite_artists")
+    suspend fun getAllLocalFavoriteArtistIds(): List<String>
+
+    @Query("SELECT artistId FROM local_favorite_artists WHERE sourceId = :sourceId")
+    suspend fun getLocalFavoriteArtistIdsForSource(sourceId: String): List<String>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertLocalFavoriteArtist(item: LocalFavoriteArtistEntity)
+
+    @Query("DELETE FROM local_favorite_artists WHERE artistId = :artistId")
+    suspend fun deleteLocalFavoriteArtist(artistId: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun addLocalFavorite(entity: LocalFavoriteEntity)
@@ -282,6 +328,9 @@ interface LibraryCacheDao {
 
     @Query("SELECT * FROM play_history ORDER BY playedAtMs DESC LIMIT :limit")
     fun observeRecentPlayHistory(limit: Int = 2000): Flow<List<PlayHistoryEntity>>
+
+    @Query("SELECT * FROM play_history ORDER BY playedAtMs DESC")
+    fun observeAllPlayHistory(): Flow<List<PlayHistoryEntity>>
 
     @Query("SELECT * FROM play_history WHERE playedAtMs >= :sinceMs ORDER BY playedAtMs DESC")
     suspend fun getPlayHistorySince(sinceMs: Long): List<PlayHistoryEntity>
@@ -387,6 +436,8 @@ interface LibraryCacheDao {
         CachedArtistEntity::class,
         CachedPlaylistEntity::class,
         LocalFavoriteEntity::class,
+        LocalFavoriteAlbumEntity::class,
+        LocalFavoriteArtistEntity::class,
         OfflineTrackEntity::class,
         PlayHistoryEntity::class,
         LyricTranslationEntity::class,
@@ -396,7 +447,7 @@ interface LibraryCacheDao {
         ArtistMetadataEnrichmentEntity::class,
         RecentPlaySourceEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class HeliumDatabase : RoomDatabase() {
@@ -511,13 +562,38 @@ abstract class HeliumDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE cached_albums ADD COLUMN isStarred INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE cached_artists ADD COLUMN isStarred INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS local_favorite_albums (
+                        albumId TEXT PRIMARY KEY NOT NULL,
+                        sourceId TEXT NOT NULL,
+                        addedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS local_favorite_artists (
+                        artistId TEXT PRIMARY KEY NOT NULL,
+                        sourceId TEXT NOT NULL,
+                        addedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun create(context: Context): HeliumDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 HeliumDatabase::class.java,
                 "helium_music.db"
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
         }
     }
@@ -608,6 +684,7 @@ fun Album.toCachedEntity(now: Long = System.currentTimeMillis()): CachedAlbumEnt
         durationMs = durationMs,
         coverArtUrl = coverArtUrl,
         coverArtKey = coverArtKey,
+        isStarred = isStarred,
         cachedAt = now
     )
 
@@ -625,7 +702,8 @@ fun CachedAlbumEntity.toDomain(): Album =
         songCount = songCount,
         durationMs = durationMs,
         coverArtUrl = coverArtUrl,
-        coverArtKey = coverArtKey
+        coverArtKey = coverArtKey,
+        isStarred = isStarred
     )
 
 fun Artist.toCachedEntity(now: Long = System.currentTimeMillis()): CachedArtistEntity =
@@ -639,6 +717,7 @@ fun Artist.toCachedEntity(now: Long = System.currentTimeMillis()): CachedArtistE
         albumCount = albumCount,
         coverArtUrl = coverArtUrl,
         coverArtKey = coverArtKey,
+        isStarred = isStarred,
         cachedAt = now
     )
 
@@ -652,7 +731,8 @@ fun CachedArtistEntity.toDomain(): Artist =
         name = name,
         albumCount = albumCount,
         coverArtUrl = coverArtUrl,
-        coverArtKey = coverArtKey
+        coverArtKey = coverArtKey,
+        isStarred = isStarred
     )
 
 fun Playlist.toCachedEntity(now: Long = System.currentTimeMillis()): CachedPlaylistEntity =

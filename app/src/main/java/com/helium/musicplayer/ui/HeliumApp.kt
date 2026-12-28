@@ -50,10 +50,10 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.PersonOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -94,6 +94,9 @@ import com.helium.musicplayer.ui.components.MonthlyReportSheet
 import com.helium.musicplayer.ui.components.formatFileSize
 import com.helium.musicplayer.ui.screens.AlbumDetailScreen
 import com.helium.musicplayer.ui.screens.ArtistDetailScreen
+import com.helium.musicplayer.ui.screens.FavoriteAlbumsScreen
+import com.helium.musicplayer.ui.screens.FavoriteArtistsScreen
+import com.helium.musicplayer.ui.screens.FavoriteTracksScreen
 import com.helium.musicplayer.ui.screens.HomeScreen
 import com.helium.musicplayer.ui.screens.Rediscovery
 import com.helium.musicplayer.ui.screens.RediscoveryScreen
@@ -119,7 +122,7 @@ import kotlin.math.roundToInt
 private enum class MainTab(val label: String, val icon: ImageVector) {
     HOME("首页", Icons.Rounded.Home),
     LIBRARY("曲库", Icons.Rounded.LibraryMusic),
-    PLAYLISTS("歌单", Icons.AutoMirrored.Rounded.QueueMusic)
+    PLAYLISTS("我的", Icons.Rounded.PersonOutline)
 }
 
 internal val LocalMixAction = androidx.compose.runtime.compositionLocalOf<Pair<String?, () -> Unit>> { null to {} }
@@ -129,9 +132,12 @@ private sealed interface SubRoute {
     data object Search : SubRoute
     data object Settings : SubRoute
     data object OfflineCenter : SubRoute
+    data object FavoriteTracks : SubRoute
+    data object FavoriteAlbums : SubRoute
+    data object FavoriteArtists : SubRoute
     data object RecentPlays : SubRoute
     data object Stats : SubRoute
-    data class Tools(val backup: Boolean) : SubRoute
+    data class Tools(val backup: Boolean, val startNewRule: Boolean = false, val showTemplates: Boolean = false) : SubRoute
     class Bucket(val kind: Rediscovery, val songs: List<com.helium.musicplayer.core.model.Track>) : SubRoute
     data class AlbumDetail(val album: com.helium.musicplayer.core.model.Album) : SubRoute
     data class ArtistDetail(val artist: com.helium.musicplayer.core.model.Artist) : SubRoute
@@ -172,6 +178,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
     val cachedTrackIds by viewModel.cachedTrackIds.collectAsStateWithLifecycle()
     val recentPlaySources by viewModel.recentPlaySources.collectAsStateWithLifecycle()
     val recentPlayHistory by viewModel.recentPlayHistory.collectAsStateWithLifecycle()
+    val allPlayHistory by viewModel.allPlayHistory.collectAsStateWithLifecycle()
     val activeMixKind by viewModel.activeMixKind.collectAsStateWithLifecycle()
     val isOfflineOrDisconnected = preferences.offlineModeEnabled || !networkStatus.isOnline
 
@@ -500,16 +507,67 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                 )
 
                                 is SubRoute.Tools -> com.helium.musicplayer.ui.components.ListeningTools(
-                                    viewModel, preferences.smartRules, route.backup, { showAiPlaylistSheet = true }, { popRoute() }
+                                    viewModel = viewModel,
+                                    rules = preferences.smartRules,
+                                    backup = route.backup,
+                                    onPrompt = { showAiPlaylistSheet = true },
+                                    close = { popRoute() },
+                                    startNewRule = route.startNewRule,
+                                    showTemplates = route.showTemplates
+                                )
+                                SubRoute.FavoriteTracks -> FavoriteTracksScreen(
+                                    tracks = libraryState.starredTracks,
+                                    currentTrackId = playbackState.currentTrack?.id,
+                                    isPlaying = playbackState.isPlaying,
+                                    activeDownloads = activeDownloads,
+                                    cachedTrackIds = cachedTrackIds,
+                                    showCacheBadges = preferences.showCacheBadgesOnline || isOfflineOrDisconnected,
+                                    isOfflineOrDisconnected = isOfflineOrDisconnected,
+                                    onBack = { popRoute() },
+                                    onPlayTracks = { tracks, idx ->
+                                        viewModel.recordFavoritesPlayed(tracks.size, tracks.firstOrNull()?.coverArtUrl)
+                                        viewModel.playTracks(tracks, idx)
+                                    },
+                                    onPlayNext = { viewModel.playNext(it) },
+                                    onAddToQueue = { viewModel.addToQueue(it) },
+                                    onAddToPlaylist = { picker = listOf(it) },
+                                    onDownloadTrack = { viewModel.downloadTrack(it) },
+                                    onDeleteOffline = { viewModel.deleteOfflineTrack(it) },
+                                    onShowSpecs = { specsDialogTrack = it },
+                                    onToggleStar = { viewModel.toggleStarred(it) },
+                                    onStartTrackMix = { viewModel.startMixFromTrack(it) },
+                                    onStartArtistMix = { viewModel.startMixFromArtist(it) }
+                                )
+                                SubRoute.FavoriteAlbums -> FavoriteAlbumsScreen(
+                                    albums = libraryState.starredAlbums,
+                                    onBack = { popRoute() },
+                                    onOpenAlbum = { album ->
+                                        viewModel.openAlbum(album)
+                                        pushRoute(SubRoute.AlbumDetail(album))
+                                    },
+                                    onToggleAlbumStar = { viewModel.toggleAlbumStarred(it) }
+                                )
+                                SubRoute.FavoriteArtists -> FavoriteArtistsScreen(
+                                    artists = libraryState.starredArtists,
+                                    artistAvatarMap = artistAvatarMap,
+                                    onBack = { popRoute() },
+                                    onOpenArtist = { artist ->
+                                        viewModel.openArtist(artist)
+                                        pushRoute(SubRoute.ArtistDetail(artist))
+                                    },
+                                    onToggleArtistStar = { viewModel.toggleArtistStarred(it) }
                                 )
                                 SubRoute.Stats -> com.helium.musicplayer.ui.screens.ListeningStatsScreen(
-                                    plays = recentPlayHistory,
+                                    plays = allPlayHistory.ifEmpty { recentPlayHistory },
+                                    libraryTracks = libraryState.tracks,
                                     dashboard = homeDashboardState,
                                     aiInsightState = aiInsightState,
                                     hasDeepSeekConfigured = preferences.hasDeepSeekConfigured,
                                     onSelectWindow = { viewModel.setStatsWindowDays(it) },
                                     onGenerateAiInsight = { viewModel.generateAiListeningInsight() },
                                     onOpenMonthlyReport = { showMonthlyReport = true },
+                                    onPlayTrack = { track -> viewModel.playTracks(listOf(track), 0) },
+                                    onFeedback = { viewModel.showBanner(it) },
                                     onOpenSettings = { pushRoute(SubRoute.Settings) },
                                     onBack = { popRoute() }
                                 )
@@ -673,6 +731,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     onDeleteOffline = { viewModel.deleteOfflineTrack(it) },
                                     onShowSpecs = { specsDialogTrack = it },
                                     onToggleStar = { viewModel.toggleStarred(it) },
+                                    onToggleAlbumStar = { viewModel.toggleAlbumStarred(it) },
                                     onStartTrackMix = { viewModel.startMixFromTrack(it) },
                                     onStartArtistMix = { viewModel.startMixFromArtist(it) }
                                 )
@@ -693,6 +752,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     onQueue = viewModel::addToQueue,
                                     onNext = viewModel::playNext,
                                     onStar = viewModel::toggleStarred,
+                                    onToggleArtistStar = viewModel::toggleArtistStarred,
                                     onBack = { popRoute() },
                                     onOpenAlbum = { album ->
                                         artistDetail.artist?.let { viewModel.recordArtistPlayed(it) }
@@ -876,8 +936,17 @@ fun HeliumApp(viewModel: HeliumViewModel) {
 
                                     MainTab.PLAYLISTS -> PlaylistsTabScreen(
                                         rows = rows,
-                                        songs = libraryState.tracks,
                                         playlists = lists,
+                                        starredTrackCount = libraryState.starredTracks.size,
+                                        starredAlbumCount = libraryState.starredAlbums.size,
+                                        starredArtistCount = libraryState.starredArtists.size,
+                                        offlineDownloadCount = offlineTracks.size,
+                                        playHistory = recentPlayHistory,
+                                        onOpenFavoriteTracks = { pushRoute(SubRoute.FavoriteTracks) },
+                                        onOpenFavoriteAlbums = { pushRoute(SubRoute.FavoriteAlbums) },
+                                        onOpenFavoriteArtists = { pushRoute(SubRoute.FavoriteArtists) },
+                                        onOpenOfflineCenter = { pushRoute(SubRoute.OfflineCenter) },
+                                        onOpenFootprint = { pushRoute(SubRoute.Stats) },
                                         pinned = rows.filter { it.pinned }.map { it.id }.toSet(),
                                         pin = { p -> viewModel.changeLocal(p) { it.copy(pinned = !it.pinned) } },
                                         swap = viewModel::swapLists,
@@ -888,21 +957,18 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                             if (songs.isNotEmpty()) saveList = SaveList(rule.name, songs)
                                             else android.widget.Toast.makeText(context, "没有匹配的歌曲", android.widget.Toast.LENGTH_SHORT).show()
                                         } },
-                                        writableSources = viewModel.getWritablePlaylistSources(),
-                                        onTools = { pushRoute(SubRoute.Tools(false)) },
-                                        onBackup = { pushRoute(SubRoute.Tools(true)) },
+                                        onTools = { pushRoute(SubRoute.Tools(backup = false)) },
+                                        onCreateSmartRule = { pushRoute(SubRoute.Tools(backup = false, startNewRule = true)) },
+                                        onCreateFromTemplate = { pushRoute(SubRoute.Tools(backup = false, showTemplates = true)) },
+                                        onBackup = { pushRoute(SubRoute.Tools(backup = true)) },
                                         rules = preferences.smartRules,
                                         onRule = { viewModel.playRule(it) },
-                                        activeMixKind = activeMixKind,
-                                        isPlaying = playbackState.isPlaying,
-                                        hasActiveTrack = playbackState.currentTrack != null,
                                         onOpenSearch = { openSearch() },
                                         onOpenPlaylist = { playlist ->
                                             viewModel.openPlaylist(playlist)
                                             pushRoute(SubRoute.PlaylistDetail(playlist))
                                         },
                                         onCreatePlaylist = { saveList = SaveList() },
-                                        onPlayMix = { viewModel.playMix(it) },
                                         onOpenAiPlaylist = { showAiPlaylistSheet = true },
                                         onRefresh = viewModel::refreshPlaylists
                                     )

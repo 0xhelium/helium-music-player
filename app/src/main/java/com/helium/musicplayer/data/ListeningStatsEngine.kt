@@ -317,4 +317,235 @@ object ListeningStatsEngine {
         }
         return result.take(6)
     }
+
+    fun filterHistoryForPeriod(
+        history: List<PlayHistoryEntity>,
+        period: StatsPeriod,
+        nowMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): List<PlayHistoryEntity> {
+        val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
+        val startDate = when (period) {
+            StatsPeriod.TODAY -> today
+            StatsPeriod.WEEK -> today.minusDays(6)
+            StatsPeriod.MONTH -> today.withDayOfMonth(1)
+            StatsPeriod.YEAR -> today.withDayOfYear(1)
+            StatsPeriod.ALL_TIME -> null
+        }
+        return if (startDate == null) history else history.filter { entry ->
+            val d = Instant.ofEpochMilli(entry.playedAtMs).atZone(zoneId).toLocalDate()
+            !d.isBefore(startDate) && !d.isAfter(today)
+        }
+    }
+
+    fun computePeriodStats(
+        history: List<PlayHistoryEntity>,
+        period: StatsPeriod,
+        nowMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): PeriodStatsReport {
+        val scoped = filterHistoryForPeriod(history, period, nowMs, zoneId)
+        val totalMinutes = scoped.sumOf { it.listenedMs.coerceAtLeast(0L) } / 60_000L
+        val topTracks = scoped
+            .groupBy { it.trackId }
+            .values
+            .map { list ->
+                val latest = list.first()
+                RankedStatItem(
+                    key = latest.trackId,
+                    title = latest.title,
+                    subtitle = listOf(latest.artist, latest.album).filter { it.isNotBlank() }.joinToString(" · "),
+                    count = list.size,
+                    totalMinutes = list.sumOf { it.listenedMs.coerceAtLeast(0L) } / 60_000L,
+                    coverArtUrl = list.firstNotNullOfOrNull { it.coverArtUrl?.takeIf { u -> u.isNotBlank() } },
+                    coverArtKey = list.firstNotNullOfOrNull { e -> e.coverArtKey?.let { "cover:${e.sourceId}:$it" } }
+                )
+            }
+            .sortedWith(compareByDescending<RankedStatItem> { it.count }.thenByDescending { it.totalMinutes })
+            .take(10)
+
+        val topArtists = scoped
+            .filter { it.artist.isNotBlank() }
+            .groupBy { it.artist }
+            .map { (artistName, list) ->
+                RankedStatItem(
+                    key = artistName,
+                    title = artistName,
+                    subtitle = "${list.map { it.trackId }.distinct().size} 首不同歌曲",
+                    count = list.size,
+                    totalMinutes = list.sumOf { it.listenedMs.coerceAtLeast(0L) } / 60_000L,
+                    coverArtUrl = list.firstNotNullOfOrNull { it.coverArtUrl?.takeIf { u -> u.isNotBlank() } },
+                    coverArtKey = list.firstNotNullOfOrNull { e -> e.coverArtKey?.let { "cover:${e.sourceId}:$it" } }
+                )
+            }
+            .sortedWith(compareByDescending<RankedStatItem> { it.count }.thenByDescending { it.totalMinutes })
+            .take(10)
+
+        val topAlbums = scoped
+            .filter { it.album.isNotBlank() }
+            .groupBy { it.album to it.artist }
+            .map { (key, list) ->
+                RankedStatItem(
+                    key = "${key.first}|${key.second}",
+                    title = key.first,
+                    subtitle = key.second.ifBlank { "未知艺术家" },
+                    count = list.size,
+                    totalMinutes = list.sumOf { it.listenedMs.coerceAtLeast(0L) } / 60_000L,
+                    coverArtUrl = list.firstNotNullOfOrNull { it.coverArtUrl?.takeIf { u -> u.isNotBlank() } },
+                    coverArtKey = list.firstNotNullOfOrNull { e -> e.coverArtKey?.let { "cover:${e.sourceId}:$it" } }
+                )
+            }
+            .sortedWith(compareByDescending<RankedStatItem> { it.count }.thenByDescending { it.totalMinutes })
+            .take(10)
+
+        return PeriodStatsReport(
+            period = period,
+            totalPlays = scoped.size,
+            totalMinutes = totalMinutes,
+            uniqueTracks = scoped.map { it.trackId }.distinct().size,
+            uniqueArtists = scoped.map { it.artist }.filter { it.isNotBlank() }.distinct().size,
+            uniqueAlbums = scoped.map { it.album }.filter { it.isNotBlank() }.distinct().size,
+            topTracks = topTracks,
+            topArtists = topArtists,
+            topAlbums = topAlbums
+        )
+    }
+
+    fun groupHistoryByDate(
+        history: List<PlayHistoryEntity>,
+        yearMonth: java.time.YearMonth,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): Map<LocalDate, List<PlayHistoryEntity>> {
+        val result = LinkedHashMap<LocalDate, MutableList<PlayHistoryEntity>>()
+        for (entry in history) {
+            val d = Instant.ofEpochMilli(entry.playedAtMs).atZone(zoneId).toLocalDate()
+            if (d.year == yearMonth.year && d.monthValue == yearMonth.monthValue) {
+                result.getOrPut(d) { mutableListOf() }.add(entry)
+            }
+        }
+        return result
+    }
+
+    fun computeAnnualReport(
+        history: List<PlayHistoryEntity>,
+        year: Int,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): com.helium.musicplayer.ui.components.AnnualReportData {
+        val entries = history.filter { entry ->
+            Instant.ofEpochMilli(entry.playedAtMs).atZone(zoneId).year == year
+        }
+        val monthlyCounts = IntArray(12)
+        val activeDates = hashSetOf<LocalDate>()
+        val hourBuckets = IntArray(12)
+
+        for (entry in entries) {
+            val zdt = Instant.ofEpochMilli(entry.playedAtMs).atZone(zoneId)
+            monthlyCounts[(zdt.monthValue - 1).coerceIn(0, 11)]++
+            activeDates += zdt.toLocalDate()
+            hourBuckets[(zdt.hour / 2).coerceIn(0, 11)]++
+        }
+
+        val sortedDates = activeDates.sorted()
+        var longestStreak = 0
+        var curStreak = 0
+        var prevDate: LocalDate? = null
+        for (d in sortedDates) {
+            if (prevDate != null && d == prevDate.plusDays(1)) {
+                curStreak++
+            } else {
+                curStreak = 1
+            }
+            if (curStreak > longestStreak) longestStreak = curStreak
+            prevDate = d
+        }
+
+        val topArtistEntries = entries
+            .filter { it.artist.isNotBlank() }
+            .groupingBy { it.artist }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .take(8)
+            .map { it.key to it.value }
+
+        val topTrackGroups = entries
+            .groupBy { it.trackId }
+            .values
+            .sortedByDescending { it.size }
+        val heroGroup = topTrackGroups.firstOrNull()
+        val topTrackEntries = topTrackGroups
+            .take(8)
+            .map { list ->
+                val sample = list.first()
+                "${sample.title} · ${sample.artist}" to list.size
+            }
+
+        val topAlbumEntries = entries
+            .filter { it.album.isNotBlank() }
+            .groupingBy { "${it.album} · ${it.artist}" }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .take(8)
+            .map { it.key to it.value }
+
+        val peakSummary = if (entries.isEmpty()) {
+            "$year 年暂无听歌记录"
+        } else {
+            val peakBucket = hourBuckets.indices.maxByOrNull { hourBuckets[it] } ?: 0
+            val peakMonth = monthlyCounts.indices.maxByOrNull { monthlyCounts[it] } ?: 0
+            "最常在 ${peakBucket * 2}–${peakBucket * 2 + 2} 点听歌 · ${peakMonth + 1} 月最活跃"
+        }
+
+        val heroSample = heroGroup?.firstOrNull()
+        return com.helium.musicplayer.ui.components.AnnualReportData(
+            year = year,
+            totalPlays = entries.size,
+            totalMinutes = entries.sumOf { it.listenedMs.coerceAtLeast(0L) } / 60_000L,
+            activeDays = activeDates.size,
+            longestStreakDays = longestStreak,
+            uniqueTracks = entries.map { it.trackId }.distinct().size,
+            uniqueArtists = entries.map { it.artist }.filter { it.isNotBlank() }.distinct().size,
+            uniqueAlbums = entries.map { it.album }.filter { it.isNotBlank() }.distinct().size,
+            monthlyPlays = monthlyCounts.toList(),
+            peakTimeSummary = peakSummary,
+            topArtists = topArtistEntries,
+            topTracks = topTrackEntries,
+            topAlbums = topAlbumEntries,
+            heroCoverUrl = heroGroup?.firstNotNullOfOrNull { it.coverArtUrl?.takeIf { u -> u.isNotBlank() } },
+            heroCoverCacheKey = heroGroup?.firstNotNullOfOrNull { e -> e.coverArtKey?.let { "cover:${e.sourceId}:$it" } },
+            heroTrackTitle = heroSample?.title,
+            heroTrackArtist = heroSample?.artist
+        )
+    }
 }
+
+enum class StatsPeriod(val label: String) {
+    TODAY("今日"),
+    WEEK("本周"),
+    MONTH("本月"),
+    YEAR("年度"),
+    ALL_TIME("累计")
+}
+
+data class RankedStatItem(
+    val key: String,
+    val title: String,
+    val subtitle: String,
+    val count: Int,
+    val totalMinutes: Long,
+    val coverArtUrl: String? = null,
+    val coverArtKey: String? = null
+)
+
+data class PeriodStatsReport(
+    val period: StatsPeriod,
+    val totalPlays: Int = 0,
+    val totalMinutes: Long = 0L,
+    val uniqueTracks: Int = 0,
+    val uniqueArtists: Int = 0,
+    val uniqueAlbums: Int = 0,
+    val topTracks: List<RankedStatItem> = emptyList(),
+    val topArtists: List<RankedStatItem> = emptyList(),
+    val topAlbums: List<RankedStatItem> = emptyList()
+)

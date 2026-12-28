@@ -77,7 +77,12 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import com.helium.musicplayer.ui.components.computeLyricLineProgress
+import com.helium.musicplayer.ui.components.rememberSmoothPlaybackPositionMs
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -259,6 +264,7 @@ fun NowPlayingScreen(
     val defaultAccent = SaltTheme.colors.highlight
     var extractedTop by remember { mutableStateOf<Color?>(null) }
     var extractedMid by remember { mutableStateOf<Color?>(null) }
+    var coverLuminance by remember { mutableFloatStateOf(0.45f) }
 
     val coverCacheKey = track?.coverArtKey?.let { "cover:${track.sourceId}:$it" }
 
@@ -273,22 +279,36 @@ fun NowPlayingScreen(
         viewForLyrics.keepScreenOn = true
         onDispose { viewForLyrics.keepScreenOn = previous }
     }
-    val lyricTime = playbackState.positionMs + playbackState.lyricOffsetMs
-    val activeLyricIndex = syncedLines.binarySearch { it.timestampMs.compareTo(lyricTime + 120L) }
-        .let { if (it >= 0) it else (-it - 2).coerceAtLeast(0) }
-    val activeLyricProgress = syncedLines.getOrNull(activeLyricIndex)?.let { line ->
-        val end = syncedLines.getOrNull(activeLyricIndex + 1)?.timestampMs
-            ?: playbackState.durationMs.takeIf { it > line.timestampMs } ?: (line.timestampMs + 4200L)
-        ((lyricTime - line.timestampMs).toFloat() / (end - line.timestampMs).coerceIn(500L, 12000L)).coerceIn(0f, 1f)
-    } ?: 0f
+    val smoothPositionState = rememberSmoothPlaybackPositionMs(
+        positionMs = playbackState.positionMs,
+        isPlaying = playbackState.isPlaying,
+        isBuffering = playbackState.isBuffering,
+        playbackSpeed = playbackState.playbackSpeed,
+        durationMs = playbackState.durationMs,
+        trackKey = track?.id
+    )
+    val lyricOffsetMs = playbackState.lyricOffsetMs
+    val activeLyricIndex by remember(syncedLines, lyricOffsetMs) {
+        derivedStateOf {
+            if (syncedLines.isEmpty()) 0
+            else {
+                val lyricTime = smoothPositionState.value + lyricOffsetMs
+                syncedLines.binarySearch { it.timestampMs.compareTo(lyricTime + 120L) }
+                    .let { if (it >= 0) it else (-it - 2).coerceAtLeast(0) }
+            }
+        }
+    }
 
-    LaunchedEffect(track?.id, coverCacheKey, dynamicBackgroundEnabled) {
-        if (!dynamicBackgroundEnabled || track?.coverArtUrl.isNullOrBlank()) {
+    val isImmersivePortrait = !isLandscape && coverStyle == PlayerCoverStyle.IMMERSIVE && track != null
+
+    LaunchedEffect(track?.id, coverCacheKey, dynamicBackgroundEnabled, isImmersivePortrait) {
+        if ((!dynamicBackgroundEnabled && !isImmersivePortrait) || track?.coverArtUrl.isNullOrBlank()) {
             extractedTop = null
             extractedMid = null
+            coverLuminance = 0.45f
             return@LaunchedEffect
         }
-        val colors = withContext(Dispatchers.IO) {
+        val result = withContext(Dispatchers.IO) {
             runCatching {
                 val request = ImageRequest.Builder(context)
                     .data(track.coverArtUrl)
@@ -304,6 +324,29 @@ fun NowPlayingScreen(
                 val res = context.imageLoader.execute(request)
                 val bitmap = ((res as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
                     ?: return@runCatching null
+                // Sample bitmap luminance (weighted toward lower-middle & top edges for adaptive scrim)
+                val w = bitmap.width.coerceAtLeast(1)
+                val h = bitmap.height.coerceAtLeast(1)
+                val stepX = (w / 16).coerceAtLeast(1)
+                val stepY = (h / 16).coerceAtLeast(1)
+                var lumSum = 0.0
+                var samples = 0
+                var y = 0
+                while (y < h) {
+                    var x = 0
+                    while (x < w) {
+                        val px = bitmap.getPixel(x, y)
+                        val r = ((px shr 16) and 0xFF) / 255.0
+                        val g = ((px shr 8) and 0xFF) / 255.0
+                        val b = (px and 0xFF) / 255.0
+                        lumSum += 0.2126 * r + 0.7152 * g + 0.0722 * b
+                        samples++
+                        x += stepX
+                    }
+                    y += stepY
+                }
+                val avgLum = if (samples > 0) (lumSum / samples).toFloat().coerceIn(0f, 1f) else 0.45f
+
                 val palette = Palette.from(bitmap).generate()
                 val c1 = palette.getVibrantColor(
                     palette.getMutedColor(palette.getDominantColor(0))
@@ -311,11 +354,12 @@ fun NowPlayingScreen(
                 val c2 = palette.getDarkVibrantColor(
                     palette.getDarkMutedColor(c1)
                 )
-                if (c1 == 0) null else (Color(c1) to Color(c2))
+                Triple(if (c1 == 0) null else Color(c1), if (c1 == 0) null else Color(c2), avgLum)
             }.getOrNull()
         }
-        extractedTop = colors?.first
-        extractedMid = colors?.second
+        extractedTop = if (dynamicBackgroundEnabled) result?.first else null
+        extractedMid = if (dynamicBackgroundEnabled) result?.second else null
+        coverLuminance = result?.third ?: 0.45f
     }
 
     val isDarkBackdrop = SaltTheme.configs.isDarkTheme
@@ -383,10 +427,21 @@ fun NowPlayingScreen(
     }
 
     val minimal = coverStyle == PlayerCoverStyle.MINIMAL
-    val isImmersivePortrait = !isLandscape && coverStyle == PlayerCoverStyle.IMMERSIVE && track != null
     val immersiveCanvas by animateColorAsState(
-        if (dynamicBackgroundEnabled) androidx.compose.ui.graphics.lerp(Color(0xFF090A0D), extractedMid ?: defaultAccent, 0.16f)
-        else Color(0xFF0A0A0C), tween(if (reducedMotion) 0 else 500), label = "immersiveTint")
+        if (dynamicBackgroundEnabled) {
+            // Keep immersive base dark even for bright covers so white controls always stay crisp
+            val baseTint = extractedMid ?: defaultAccent
+            val safeTint = ColorContrastUtils.adaptDynamicBackdropColor(baseTint, isDarkBackdrop = true)
+            androidx.compose.ui.graphics.lerp(Color(0xFF090A0D), safeTint, 0.18f)
+        } else Color(0xFF0A0A0C),
+        tween(if (reducedMotion) 0 else 500),
+        label = "immersiveTint"
+    )
+    val animatedLuminance by animateFloatAsState(
+        targetValue = coverLuminance,
+        animationSpec = tween(if (reducedMotion) 0 else 380),
+        label = "immersiveCoverLuminance"
+    )
     val corners = LocalHeliumCorners.current
     val view = androidx.compose.ui.platform.LocalView.current
     androidx.compose.runtime.DisposableEffect(isImmersivePortrait, view) {
@@ -397,7 +452,7 @@ fun NowPlayingScreen(
         onDispose { if (isImmersivePortrait && original != null) controller.isAppearanceLightStatusBars = original }
     }
     val fgPrimary = if (isImmersivePortrait) Color.White else SaltTheme.colors.text
-    val fgSecondary = if (isImmersivePortrait) Color.White.copy(alpha = 0.68f) else SaltTheme.colors.subText
+    val fgSecondary = if (isImmersivePortrait) Color.White.copy(alpha = 0.70f) else SaltTheme.colors.subText
 
     Box(
         modifier = modifier
@@ -429,19 +484,22 @@ fun NowPlayingScreen(
                     cornerRadius = 0.dp,
                     modifier = Modifier.fillMaxSize()
                 )
-                // Gentle top vignette for status bar & icons + seamless bottom dissolve into deep obsidian
+                // Adaptive top & bottom scrim based on cover luminance (legible on pure white & pure black covers)
+                val topAlpha = (0.48f + animatedLuminance * 0.28f).coerceIn(0.45f, 0.78f)
+                val midBottomAlpha = (0.36f + animatedLuminance * 0.42f).coerceIn(0.32f, 0.80f)
+                val lowerBottomAlpha = (0.74f + animatedLuminance * 0.22f).coerceIn(0.72f, 0.96f)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
                                 colorStops = arrayOf(
-                                    0.0f to Color.Black.copy(alpha = 0.62f),
-                                    0.19f to Color.Black.copy(alpha = 0.52f),
+                                    0.0f to Color.Black.copy(alpha = topAlpha),
+                                    0.18f to Color.Black.copy(alpha = topAlpha * 0.72f),
                                     0.34f to Color.Transparent,
-                                    0.56f to Color.Transparent,
-                                    0.80f to immersiveCanvas.copy(alpha = 0.58f),
-                                    0.94f to immersiveCanvas.copy(alpha = 0.96f),
+                                    0.50f to Color.Black.copy(alpha = (animatedLuminance - 0.5f).coerceAtLeast(0f) * 0.35f),
+                                    0.74f to immersiveCanvas.copy(alpha = midBottomAlpha),
+                                    0.91f to immersiveCanvas.copy(alpha = lowerBottomAlpha),
                                     1.0f to immersiveCanvas
                                 )
                             )
@@ -575,7 +633,8 @@ fun NowPlayingScreen(
                         isTranslatingLyrics = playbackState.isTranslatingLyrics,
                         hasAiTranslation = playbackState.hasAiTranslation,
                         activeIndex = activeLyricIndex,
-                        activeLineProgress = activeLyricProgress,
+                        positionMsProvider = { smoothPositionState.value },
+                        durationMs = playbackState.durationMs,
                         lyricOffsetMs = playbackState.lyricOffsetMs,
                         appearance = lyricAppearance, leftAligned = lyricAlignmentLeft,
                         immersiveDark = false,
@@ -739,7 +798,14 @@ fun NowPlayingScreen(
                                         if (curLine != null) {
                                             com.helium.musicplayer.ui.components.KaraokeLyricText(
                                                 text = curLine.text,
-                                                progress = activeLyricProgress,
+                                                progressProvider = {
+                                                    computeLyricLineProgress(
+                                                        line = curLine,
+                                                        nextTimestampMs = nextLine?.timestampMs,
+                                                        durationMs = playbackState.durationMs,
+                                                        lyricTimeMs = smoothPositionState.value + lyricOffsetMs
+                                                    )
+                                                },
                                                 filledColor = Color.White,
                                                 unfilledColor = Color.White.copy(alpha = 0.44f),
                                                 fontSize = 23.sp,
@@ -809,6 +875,8 @@ fun NowPlayingScreen(
                                         coverScale = coverBreathingScale,
                                         syncedLines = syncedLines,
                                         positionMs = playbackState.positionMs,
+                                        positionMsProvider = { smoothPositionState.value },
+                                        durationMs = playbackState.durationMs,
                                         lyricOffsetMs = playbackState.lyricOffsetMs,
                                         accentColor = SaltTheme.colors.highlight,
                                         textColor = SaltTheme.colors.text,
@@ -830,7 +898,8 @@ fun NowPlayingScreen(
                             isTranslatingLyrics = playbackState.isTranslatingLyrics,
                             hasAiTranslation = playbackState.hasAiTranslation,
                             activeIndex = activeLyricIndex,
-                            activeLineProgress = activeLyricProgress,
+                            positionMsProvider = { smoothPositionState.value },
+                            durationMs = playbackState.durationMs,
                             lyricOffsetMs = playbackState.lyricOffsetMs,
                             appearance = lyricAppearance, leftAligned = lyricAlignmentLeft,
                             immersiveDark = isImmersivePortrait,
@@ -1065,13 +1134,15 @@ fun NowPlayingScreen(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onToggleShuffle) {
-                    Icon(
-                        imageVector = Icons.Rounded.Shuffle,
-                        contentDescription = "随机播放",
-                        tint = if (playbackState.shuffleEnabled) SaltTheme.colors.highlight else fgSecondary
-                    )
-                }
+                PlayerToggleIconButton(
+                    icon = Icons.Rounded.Shuffle,
+                    contentDescription = "随机播放",
+                    selected = playbackState.shuffleEnabled,
+                    immersive = isImmersivePortrait,
+                    showIndicatorDot = true,
+                    normalInactiveTint = fgSecondary,
+                    onClick = onToggleShuffle
+                )
                 IconButton(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1135,20 +1206,18 @@ fun NowPlayingScreen(
                         modifier = Modifier.size(36.dp)
                     )
                 }
-                IconButton(onClick = onCycleRepeat) {
-                    Icon(
-                        imageVector = when (playbackState.repeatMode) {
-                            RepeatMode.ONE -> Icons.Rounded.RepeatOne
-                            else -> Icons.Rounded.Repeat
-                        },
-                        contentDescription = "循环模式",
-                        tint = if (playbackState.repeatMode != RepeatMode.OFF) {
-                            SaltTheme.colors.highlight
-                        } else {
-                            fgSecondary
-                        }
-                    )
-                }
+                PlayerToggleIconButton(
+                    icon = when (playbackState.repeatMode) {
+                        RepeatMode.ONE -> Icons.Rounded.RepeatOne
+                        else -> Icons.Rounded.Repeat
+                    },
+                    contentDescription = "循环模式",
+                    selected = playbackState.repeatMode != RepeatMode.OFF,
+                    immersive = isImmersivePortrait,
+                    showIndicatorDot = true,
+                    normalInactiveTint = fgSecondary,
+                    onClick = onCycleRepeat
+                )
             }
 
             // Focused bottom utility bar: Lyrics, Queue, More (48dp touch targets; advanced tools live inside More sheet)
@@ -1191,79 +1260,39 @@ fun NowPlayingScreen(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                coroutineScope.launch {
-                                    pagerState.animateScrollToPage(if (showLyrics) 0 else 1)
-                                }
+                    PlayerUtilityChipButton(
+                        icon = Icons.Rounded.Lyrics,
+                        label = if (showLyrics) "封面" else "歌词",
+                        contentDescription = if (showLyrics) "切回封面" else "查看歌词",
+                        selected = showLyrics,
+                        immersive = isImmersivePortrait,
+                        normalInactiveTint = fgSecondary,
+                        onClick = {
+                            coroutineScope.launch {
+                                pagerState.animateScrollToPage(if (showLyrics) 0 else 1)
                             }
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Lyrics,
-                            contentDescription = if (showLyrics) "切回封面" else "查看歌词",
-                            tint = if (showLyrics) SaltTheme.colors.highlight else fgSecondary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                        Text(
-                            text = if (showLyrics) "封面" else "歌词",
-                            color = if (showLyrics) SaltTheme.colors.highlight else fgSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = if (showLyrics) FontWeight.SemiBold else FontWeight.Normal
-                        )
-                    }
+                        }
+                    )
 
-                    Row(
-                        modifier = Modifier
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { showQueueSheet = true }
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                            contentDescription = "播放队列",
-                            tint = fgSecondary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                        Text(
-                            text = if (playbackState.queue.isNotEmpty()) "队列 ${playbackState.queue.size}" else "队列",
-                            color = fgSecondary,
-                            fontSize = 12.sp
-                        )
-                    }
+                    PlayerUtilityChipButton(
+                        icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                        label = if (playbackState.queue.isNotEmpty()) "队列 ${playbackState.queue.size}" else "队列",
+                        contentDescription = "播放队列",
+                        selected = false,
+                        immersive = isImmersivePortrait,
+                        normalInactiveTint = fgSecondary,
+                        onClick = { showQueueSheet = true }
+                    )
 
-                    Row(
-                        modifier = Modifier
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { showMoreSheet = true }
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreHoriz,
-                            contentDescription = "更多控制",
-                            tint = if (hasActiveMoreFeature) SaltTheme.colors.highlight else fgSecondary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = if (moreSummary.isNotBlank()) moreSummary else "更多",
-                            color = if (hasActiveMoreFeature) SaltTheme.colors.highlight else fgSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = if (hasActiveMoreFeature) FontWeight.SemiBold else FontWeight.Normal,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    PlayerUtilityChipButton(
+                        icon = Icons.Rounded.MoreHoriz,
+                        label = if (moreSummary.isNotBlank()) moreSummary else "更多",
+                        contentDescription = "更多控制",
+                        selected = hasActiveMoreFeature,
+                        immersive = isImmersivePortrait,
+                        normalInactiveTint = fgSecondary,
+                        onClick = { showMoreSheet = true }
+                    )
                 }
 
             }
@@ -1598,6 +1627,155 @@ private fun EqualizerSheetContent(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+private fun PlayerToggleIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    selected: Boolean,
+    immersive: Boolean,
+    showIndicatorDot: Boolean,
+    normalInactiveTint: Color,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+
+    val iconTint = if (immersive) {
+        when {
+            !enabled -> Color.White.copy(alpha = 0.35f)
+            pressed || selected -> Color.White
+            else -> Color.White.copy(alpha = 0.70f)
+        }
+    } else {
+        when {
+            !enabled -> normalInactiveTint.copy(alpha = 0.40f)
+            selected -> SaltTheme.colors.highlight
+            else -> normalInactiveTint
+        }
+    }
+    val containerBg = if (immersive) {
+        when {
+            !enabled -> Color.Transparent
+            pressed -> Color.White.copy(alpha = 0.24f)
+            selected -> Color.White.copy(alpha = 0.16f)
+            else -> Color.Transparent
+        }
+    } else {
+        when {
+            !enabled -> Color.Transparent
+            pressed -> SaltTheme.colors.highlight.copy(alpha = 0.14f)
+            else -> Color.Transparent
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .background(containerBg)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = iconTint,
+            modifier = Modifier.size(24.dp)
+        )
+        if (showIndicatorDot && selected && enabled) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 5.dp)
+                    .size(4.dp)
+                    .clip(CircleShape)
+                    .background(iconTint)
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerUtilityChipButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    contentDescription: String,
+    selected: Boolean,
+    immersive: Boolean,
+    normalInactiveTint: Color,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+
+    val contentTint = if (immersive) {
+        when {
+            !enabled -> Color.White.copy(alpha = 0.35f)
+            pressed || selected -> Color.White
+            else -> Color.White.copy(alpha = 0.70f)
+        }
+    } else {
+        when {
+            !enabled -> normalInactiveTint.copy(alpha = 0.40f)
+            selected -> SaltTheme.colors.highlight
+            else -> normalInactiveTint
+        }
+    }
+    val containerBg = if (immersive) {
+        when {
+            !enabled -> Color.Transparent
+            pressed -> Color.White.copy(alpha = 0.24f)
+            selected -> Color.White.copy(alpha = 0.16f)
+            else -> Color.Transparent
+        }
+    } else {
+        when {
+            !enabled -> Color.Transparent
+            pressed -> SaltTheme.colors.highlight.copy(alpha = 0.12f)
+            else -> Color.Transparent
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .height(44.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(containerBg)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = contentTint,
+            modifier = Modifier.size(19.dp)
+        )
+        Text(
+            text = label,
+            color = contentTint,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 private fun LyricsPanel(
     trackId: String,
     lyrics: com.helium.musicplayer.core.model.Lyrics?,
@@ -1605,7 +1783,8 @@ private fun LyricsPanel(
     isTranslatingLyrics: Boolean,
     hasAiTranslation: Boolean,
     activeIndex: Int,
-    activeLineProgress: Float,
+    positionMsProvider: () -> Long,
+    durationMs: Long,
     lyricOffsetMs: Long,
     appearance: com.helium.musicplayer.data.LyricAppearance,
     leftAligned: Boolean,
@@ -1747,11 +1926,7 @@ private fun LyricsPanel(
                         key = { idx, line -> "${idx}_${line.timestampMs}" }
                     ) { index, line ->
                         val isActive = index == activeIndex
-                        val sweep by animateFloatAsState(
-                            if (isActive) activeLineProgress else 0f,
-                            tween(if (isActive && index != selectedLineIndex) 220 else 0),
-                            label = "lyricSweep"
-                        )
+                        val nextLineTimestamp = lyrics.syncedLines.getOrNull(index + 1)?.timestampMs
                         val isSelected = index == selectedLineIndex
                         val lineScale by animateFloatAsState(
                             targetValue = if (isActive) 1.07f else 1.0f,
@@ -1847,7 +2022,14 @@ private fun LyricsPanel(
                                     if (isActive) {
                                         com.helium.musicplayer.ui.components.KaraokeLyricText(
                                             text = line.text,
-                                            progress = sweep,
+                                            progressProvider = {
+                                                computeLyricLineProgress(
+                                                    line = line,
+                                                    nextTimestampMs = nextLineTimestamp,
+                                                    durationMs = durationMs,
+                                                    lyricTimeMs = positionMsProvider() + lyricOffsetMs
+                                                )
+                                            },
                                             filledColor = activeFillColor,
                                             unfilledColor = activeUnfilledColor,
                                             fontSize = (appearance.size + if (leftAligned) 2 else 0).sp,
@@ -1956,13 +2138,13 @@ private fun LyricsPanel(
             ) {
                 // Only show Translate button for non-Chinese synced lyrics
                 if (lyrics.isSynced && !isChineseLyrics) {
+                    val activePillBg = if (immersiveDark) Color.White.copy(alpha = 0.16f) else SaltTheme.colors.highlight.copy(alpha = 0.2f)
+                    val activePillFg = if (immersiveDark) Color.White else SaltTheme.colors.highlight
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
                             .background(
-                                if (hasAiTranslation || isTranslatingLyrics) {
-                                    SaltTheme.colors.highlight.copy(alpha = 0.2f)
-                                } else Color.Transparent
+                                if (hasAiTranslation || isTranslatingLyrics) activePillBg else Color.Transparent
                             )
                             .clickable(enabled = !isTranslatingLyrics, onClick = onTranslateLyrics)
                             .padding(horizontal = 9.dp, vertical = 5.dp),
@@ -1970,7 +2152,7 @@ private fun LyricsPanel(
                     ) {
                         Text(
                             text = if (isTranslatingLyrics) "译..." else "译",
-                            color = if (hasAiTranslation || isTranslatingLyrics) SaltTheme.colors.highlight else primaryFg.copy(alpha = 0.85f),
+                            color = if (hasAiTranslation || isTranslatingLyrics) activePillFg else primaryFg.copy(alpha = 0.70f),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -1986,14 +2168,14 @@ private fun LyricsPanel(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
-                            .background(SaltTheme.colors.highlight.copy(alpha = 0.16f))
+                            .background(if (immersiveDark) Color.White.copy(alpha = 0.16f) else SaltTheme.colors.highlight.copy(alpha = 0.16f))
                             .clickable { bilingualMode = (bilingualMode + 1) % 3 }
                             .padding(horizontal = 9.dp, vertical = 5.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = modeLabel,
-                            color = SaltTheme.colors.highlight,
+                            color = if (immersiveDark) Color.White else SaltTheme.colors.highlight,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -2009,7 +2191,7 @@ private fun LyricsPanel(
                     ) {
                         Text(
                             text = "海报",
-                            color = primaryFg.copy(alpha = 0.85f),
+                            color = primaryFg.copy(alpha = 0.78f),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
                         )
@@ -2019,13 +2201,20 @@ private fun LyricsPanel(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (lyricOffsetMs != 0L && immersiveDark) Color.White.copy(alpha = 0.16f) else Color.Transparent
+                        )
                         .clickable { showLyricOptionsSheet = true }
                         .padding(horizontal = 9.dp, vertical = 5.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = if (lyricOffsetMs != 0L) "%+.1fs ···".format(lyricOffsetMs / 1000f) else "···",
-                        color = if (lyricOffsetMs != 0L) SaltTheme.colors.highlight else primaryFg.copy(alpha = 0.85f),
+                        color = if (lyricOffsetMs != 0L) {
+                            if (immersiveDark) Color.White else SaltTheme.colors.highlight
+                        } else {
+                            primaryFg.copy(alpha = 0.78f)
+                        },
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )

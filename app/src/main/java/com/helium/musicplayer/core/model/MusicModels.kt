@@ -222,7 +222,8 @@ data class Album(
     val songCount: Int = 0,
     val durationMs: Long = 0L,
     val coverArtUrl: String? = null,
-    val coverArtKey: String? = null
+    val coverArtKey: String? = null,
+    val isStarred: Boolean = false
 )
 
 data class Artist(
@@ -234,7 +235,8 @@ data class Artist(
     val name: String,
     val albumCount: Int = 0,
     val coverArtUrl: String? = null,
-    val coverArtKey: String? = null
+    val coverArtKey: String? = null,
+    val isStarred: Boolean = false
 )
 
 @Serializable
@@ -252,10 +254,17 @@ data class Playlist(
     val comment: String? = null
 )
 
+data class LyricWord(
+    val startMs: Long,
+    val endMs: Long,
+    val text: String
+)
+
 data class LyricLine(
     val timestampMs: Long,
     val text: String,
-    val secondaryText: String? = null
+    val secondaryText: String? = null,
+    val words: List<LyricWord> = emptyList()
 )
 
 data class Lyrics(

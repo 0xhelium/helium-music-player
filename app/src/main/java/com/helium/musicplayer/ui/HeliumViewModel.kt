@@ -63,6 +63,8 @@ data class LibraryUiState(
     val artists: List<Artist> = emptyList(),
     val playlists: List<Playlist> = emptyList(),
     val starredTracks: List<Track> = emptyList(),
+    val starredAlbums: List<Album> = emptyList(),
+    val starredArtists: List<Artist> = emptyList(),
     val totalTrackCount: Int = 0,
     val totalAlbumCount: Int = 0,
     val totalArtistCount: Int = 0,
@@ -199,6 +201,10 @@ class HeliumViewModel(
     private val _statsWindowDays = MutableStateFlow(7)
     val recentPlayHistory: StateFlow<List<com.helium.musicplayer.data.db.PlayHistoryEntity>> =
         cacheDao.observeRecentPlayHistory(2000)
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val allPlayHistory: StateFlow<List<com.helium.musicplayer.data.db.PlayHistoryEntity>> =
+        cacheDao.observeAllPlayHistory()
             .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val recentPlaySources: StateFlow<List<com.helium.musicplayer.data.db.RecentPlaySourceEntity>> =
@@ -719,6 +725,8 @@ class HeliumViewModel(
                         artists = offlineSnap.artists,
                         playlists = offlineSnap.playlists,
                         starredTracks = offlineSnap.starredTracks,
+                        starredAlbums = offlineSnap.starredAlbums,
+                        starredArtists = offlineSnap.starredArtists,
                         totalTrackCount = offlineSnap.totalTrackCount,
                         totalAlbumCount = offlineSnap.totalAlbumCount,
                         totalArtistCount = offlineSnap.totalArtistCount,
@@ -742,6 +750,8 @@ class HeliumViewModel(
                         artists = emptyList(),
                         playlists = emptyList(),
                         starredTracks = emptyList(),
+                        starredAlbums = emptyList(),
+                        starredArtists = emptyList(),
                         totalTrackCount = 0,
                         totalAlbumCount = 0,
                         totalArtistCount = 0,
@@ -774,6 +784,8 @@ class HeliumViewModel(
                         artists = cached.artists,
                         playlists = cached.playlists,
                         starredTracks = cached.starredTracks,
+                        starredAlbums = cached.starredAlbums,
+                        starredArtists = cached.starredArtists,
                         totalTrackCount = if (sourceChanged) cached.totalTrackCount else maxOf(it.totalTrackCount, cached.totalTrackCount),
                         totalAlbumCount = if (sourceChanged) cached.totalAlbumCount else maxOf(it.totalAlbumCount, cached.totalAlbumCount),
                         totalArtistCount = if (sourceChanged) cached.totalArtistCount else maxOf(it.totalArtistCount, cached.totalArtistCount),
@@ -807,6 +819,16 @@ class HeliumViewModel(
             } else {
                 snapshot.starredTracks
             }
+            val loadedStarredAlbums = if (snapshot.starredAlbums.isEmpty() && snapshot.errors.isNotEmpty()) {
+                cached?.starredAlbums.orEmpty()
+            } else {
+                snapshot.starredAlbums
+            }
+            val loadedStarredArtists = if (snapshot.starredArtists.isEmpty() && snapshot.errors.isNotEmpty()) {
+                cached?.starredArtists.orEmpty()
+            } else {
+                snapshot.starredArtists
+            }
             playbackController.updateCatalogSnapshot(loadedTracks)
             _libraryState.update {
                 it.copy(
@@ -815,6 +837,8 @@ class HeliumViewModel(
                     artists = loadedArtists,
                     playlists = loadedPlaylists,
                     starredTracks = loadedStarred,
+                    starredAlbums = loadedStarredAlbums,
+                    starredArtists = loadedStarredArtists,
                     totalTrackCount = maxOf(snapshot.totalTrackCount, loadedTracks.size),
                     totalAlbumCount = maxOf(snapshot.totalAlbumCount, loadedAlbums.size),
                     totalArtistCount = maxOf(snapshot.totalArtistCount, loadedArtists.size),
@@ -940,7 +964,9 @@ class HeliumViewModel(
 
     fun openAlbum(album: Album) {
         albumDetailJob?.cancel()
-        _albumDetail.value = AlbumDetailUiState(album = album, isLoading = true)
+        val resolvedStarred = album.isStarred || _libraryState.value.starredAlbums.any { it.id == album.id }
+        val effectiveAlbum = if (album.isStarred == resolvedStarred) album else album.copy(isStarred = resolvedStarred)
+        _albumDetail.value = AlbumDetailUiState(album = effectiveAlbum, isLoading = true)
         albumDetailJob = viewModelScope.launch {
             val res = libraryRepository.getAlbumTracks(album)
             val loaded = res.getOrDefault(emptyList()).ifEmpty {
@@ -1009,8 +1035,10 @@ class HeliumViewModel(
         artistSongsJob?.cancel()
         artistDetailJob?.cancel()
         artistEnrichJob?.cancel()
+        val resolvedStarred = artist.isStarred || _libraryState.value.starredArtists.any { it.id == artist.id }
+        val effectiveArtist = if (artist.isStarred == resolvedStarred) artist else artist.copy(isStarred = resolvedStarred)
         _artistDetail.value = ArtistDetailUiState(
-            artist = artist,
+            artist = effectiveArtist,
             isLoading = true,
             isLoadingEnrichment = preferences.value.metadataEnrichEnabled && preferences.value.enrichArtistInfoEnabled
         )
@@ -1595,35 +1623,121 @@ class HeliumViewModel(
     }
 
     fun toggleStarred(track: Track) {
-        val nextStarred = !track.isStarred
+        val prevStarred = track.isStarred
+        val nextStarred = !prevStarred
+        fun applyTrackStarState(starred: Boolean) {
+            playbackController.updateTrackStarred(track.id, starred)
+            _libraryState.update { state ->
+                val updatedTracks = state.tracks.map {
+                    if (it.id == track.id) it.copy(isStarred = starred) else it
+                }
+                val updatedStarred = if (starred) {
+                    (listOf(track.copy(isStarred = true)) + state.starredTracks).distinctBy { it.id }
+                } else {
+                    state.starredTracks.filterNot { it.id == track.id }
+                }
+                state.copy(tracks = updatedTracks, starredTracks = updatedStarred)
+            }
+            _albumDetail.update { state ->
+                state.copy(tracks = state.tracks.map { if (it.id == track.id) it.copy(isStarred = starred) else it })
+            }
+            _playlistDetail.update { state ->
+                state.copy(tracks = state.tracks.map { if (it.id == track.id) it.copy(isStarred = starred) else it })
+            }
+            _searchState.update { state ->
+                state.copy(
+                    result = state.result.copy(
+                        tracks = state.result.tracks.map { if (it.id == track.id) it.copy(isStarred = starred) else it }
+                    )
+                )
+            }
+        }
+        applyTrackStarState(nextStarred)
         viewModelScope.launch {
             val res = libraryRepository.setStarred(track, nextStarred)
-            if (res.isSuccess) {
-                playbackController.updateTrackStarred(track.id, nextStarred)
-                _libraryState.update { state ->
-                    val updatedTracks = state.tracks.map {
-                        if (it.id == track.id) it.copy(isStarred = nextStarred) else it
+            if (res.isFailure) {
+                applyTrackStarState(prevStarred)
+                showBanner("同步歌曲收藏失败：${res.exceptionOrNull()?.message ?: "请检查网络"}")
+            }
+        }
+    }
+
+    fun toggleAlbumStarred(album: Album) {
+        val prevStarred = album.isStarred
+        val nextStarred = !prevStarred
+        fun applyAlbumStarState(starred: Boolean) {
+            _libraryState.update { state ->
+                val updatedAlbums = state.albums.map {
+                    if (it.id == album.id) it.copy(isStarred = starred) else it
+                }
+                val updatedStarred = if (starred) {
+                    (listOf(album.copy(isStarred = true)) + state.starredAlbums).distinctBy { it.id }
+                } else {
+                    state.starredAlbums.filterNot { it.id == album.id }
+                }
+                state.copy(albums = updatedAlbums, starredAlbums = updatedStarred)
+            }
+            _albumDetail.update { state ->
+                if (state.album?.id == album.id) state.copy(album = state.album.copy(isStarred = starred)) else state
+            }
+            _artistDetail.update { state ->
+                state.copy(
+                    albums = state.albums.map { if (it.id == album.id) it.copy(isStarred = starred) else it },
+                    selectedAlbum = state.selectedAlbum?.let { sel ->
+                        if (sel.id == album.id) sel.copy(isStarred = starred) else sel
                     }
-                    val updatedStarred = if (nextStarred) {
-                        (listOf(track.copy(isStarred = true)) + state.starredTracks).distinctBy { it.id }
-                    } else {
-                        state.starredTracks.filterNot { it.id == track.id }
-                    }
-                    state.copy(tracks = updatedTracks, starredTracks = updatedStarred)
-                }
-                _albumDetail.update { state ->
-                    state.copy(tracks = state.tracks.map { if (it.id == track.id) it.copy(isStarred = nextStarred) else it })
-                }
-                _playlistDetail.update { state ->
-                    state.copy(tracks = state.tracks.map { if (it.id == track.id) it.copy(isStarred = nextStarred) else it })
-                }
-                _searchState.update { state ->
-                    state.copy(
-                        result = state.result.copy(
-                            tracks = state.result.tracks.map { if (it.id == track.id) it.copy(isStarred = nextStarred) else it }
-                        )
+                )
+            }
+            _searchState.update { state ->
+                state.copy(
+                    result = state.result.copy(
+                        albums = state.result.albums.map { if (it.id == album.id) it.copy(isStarred = starred) else it }
                     )
+                )
+            }
+        }
+        applyAlbumStarState(nextStarred)
+        viewModelScope.launch {
+            val res = libraryRepository.setAlbumStarred(album, nextStarred)
+            if (res.isFailure) {
+                applyAlbumStarState(prevStarred)
+                showBanner("同步专辑收藏失败：${res.exceptionOrNull()?.message ?: "请检查网络"}")
+            }
+        }
+    }
+
+    fun toggleArtistStarred(artist: Artist) {
+        val prevStarred = artist.isStarred
+        val nextStarred = !prevStarred
+        fun applyArtistStarState(starred: Boolean) {
+            _libraryState.update { state ->
+                val updatedArtists = state.artists.map {
+                    if (it.id == artist.id) it.copy(isStarred = starred) else it
                 }
+                val updatedStarred = if (starred) {
+                    (listOf(artist.copy(isStarred = true)) + state.starredArtists).distinctBy { it.id }
+                } else {
+                    state.starredArtists.filterNot { it.id == artist.id }
+                }
+                state.copy(artists = updatedArtists, starredArtists = updatedStarred)
+            }
+            _artistDetail.update { state ->
+                if (state.artist?.id == artist.id) state.copy(artist = state.artist.copy(isStarred = starred)) else state
+            }
+            _searchState.update { state ->
+                state.copy(
+                    result = state.result.copy(
+                        artists = state.result.artists.map { if (it.id == artist.id) it.copy(isStarred = starred) else it }
+                    )
+                )
+            }
+        }
+        applyArtistStarState(nextStarred)
+        viewModelScope.launch {
+            val res = libraryRepository.setArtistStarred(artist, nextStarred)
+            if (res.isFailure) {
+                applyArtistStarState(prevStarred)
+                showBanner("同步歌手收藏失败：${res.exceptionOrNull()?.message ?: "请检查网络"}")
             }
         }
     }

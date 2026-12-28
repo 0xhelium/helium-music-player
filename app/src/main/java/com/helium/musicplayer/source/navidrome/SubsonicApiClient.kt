@@ -337,6 +337,22 @@ class SubsonicApiClient(
         execute("unstar", listOf("id" to songId))
     }
 
+    suspend fun starAlbum(albumId: String) {
+        execute("star", listOf("albumId" to albumId))
+    }
+
+    suspend fun unstarAlbum(albumId: String) {
+        execute("unstar", listOf("albumId" to albumId))
+    }
+
+    suspend fun starArtist(artistId: String) {
+        execute("star", listOf("artistId" to artistId))
+    }
+
+    suspend fun unstarArtist(artistId: String) {
+        execute("unstar", listOf("artistId" to artistId))
+    }
+
     suspend fun getLyricsBySongId(songId: String): List<StructuredLyricsDto> {
         val resp = execute("getLyricsBySongId", listOf("id" to songId))
         return resp.lyricsList?.structuredLyrics.orEmpty()
