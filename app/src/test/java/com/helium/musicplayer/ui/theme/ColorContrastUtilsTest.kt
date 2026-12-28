@@ -32,4 +32,27 @@ class ColorContrastUtilsTest {
         assertEquals(Color.White, ColorContrastUtils.accessibleForegroundOn(Color(0xFF101014)))
         assertEquals(Color(0xFF141518), ColorContrastUtils.accessibleForegroundOn(Color(0xFFF5F5F0)))
     }
+
+    @Test
+    fun readableTintAndOnHighlight_alwaysAchieveLegibleContrast() {
+        val sampleCoverColors = listOf(
+            Color(0xFFF3E5C8), // pale sand/cream cover
+            Color(0xFFD81B60), // vivid pink
+            Color(0xFF1E3A8A), // deep navy
+            Color(0xFF2E7D32), // forest green
+            Color(0xFF888888), // neutral gray (triggers fallback)
+            Color(0xFFFFD54F)  // bright amber
+        )
+        for (raw in sampleCoverColors) {
+            for (dark in listOf(true, false)) {
+                val highlight = readableTint(raw, dark = dark)
+                val onHighlight = ColorContrastUtils.accessibleForegroundOn(highlight)
+                val buttonContrast = ColorContrastUtils.contrastRatio(onHighlight, highlight)
+                assertTrue(
+                    "Expected >= 4.5:1 button contrast for raw=$raw dark=$dark, got $buttonContrast",
+                    buttonContrast >= 4.5
+                )
+            }
+        }
+    }
 }

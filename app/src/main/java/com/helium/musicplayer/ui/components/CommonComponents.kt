@@ -1343,16 +1343,26 @@ fun FilterPill(
     modifier: Modifier = Modifier
 ) {
     val corners = com.helium.musicplayer.ui.theme.LocalHeliumCorners.current
-    val bg = if (selected) SaltTheme.colors.highlight else SaltTheme.colors.subBackground
-    val fg = if (selected) SaltTheme.colors.onHighlight else SaltTheme.colors.text
+    val isDark = SaltTheme.configs.isDarkTheme
+    val bg = if (selected) {
+        SaltTheme.colors.highlight.copy(alpha = if (isDark) 0.18f else 0.14f)
+    } else {
+        SaltTheme.colors.subBackground
+    }
+    val fg = if (selected) SaltTheme.colors.highlight else SaltTheme.colors.text.copy(alpha = 0.88f)
+    val borderColor = if (selected) {
+        SaltTheme.colors.highlight.copy(alpha = if (isDark) 0.62f else 0.52f)
+    } else {
+        SaltTheme.colors.stroke
+    }
     val shape = corners.pillShape
     Box(
         modifier = modifier
             .clip(shape)
             .background(bg)
             .border(
-                width = if (selected) 0.dp else Dp.Hairline,
-                color = if (selected) Color.Transparent else SaltTheme.colors.stroke,
+                width = if (selected) 1.dp else Dp.Hairline,
+                color = borderColor,
                 shape = shape
             )
             .clickable(onClick = onClick)
