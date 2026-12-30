@@ -1557,3 +1557,36 @@ fun buildHighlightedAnnotatedString(
         append(text.substring(startIdx + q.length))
     }
 }
+
+const val MIN_PULL_REFRESH_DISPLAY_MS = 800L
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+fun HeliumPullToRefreshBox(
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+    minDisplayMs: Long = MIN_PULL_REFRESH_DISPLAY_MS,
+    content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
+) {
+    var holdRefreshing by remember { mutableStateOf(false) }
+    var triggerCount by remember { mutableStateOf(0) }
+
+    LaunchedEffect(triggerCount) {
+        if (triggerCount > 0) {
+            kotlinx.coroutines.delay(minDisplayMs)
+            holdRefreshing = false
+        }
+    }
+
+    androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+        isRefreshing = isRefreshing || holdRefreshing,
+        onRefresh = {
+            holdRefreshing = true
+            triggerCount++
+            onRefresh()
+        },
+        modifier = modifier,
+        content = content
+    )
+}

@@ -74,6 +74,7 @@ data class AppPreferences(
     val hiddenHomeSections: Set<HomeSectionKind> = emptySet(),
     val lastLibrarySyncMs: Long = 0L,
     val lyricAlignmentLeft: Boolean = false,
+    val lyricBilingualMode: Int = 0, // 0=双语, 1=仅原文, 2=仅译文
     val lyricAppearance: LyricAppearance = LyricAppearance(),
     val detailedRows: Boolean = false,
     val miniPlayerLyricsEnabled: Boolean = true,
@@ -153,6 +154,7 @@ class ServerConfigStore(private val context: Context) {
         val LYRIC_PREVIEW = booleanPreferencesKey("lyric_preview")
         val DETAILED_ROWS = booleanPreferencesKey("detailed_rows")
         val LYRIC_ALIGNMENT_LEFT = booleanPreferencesKey("lyric_alignment_left")
+        val LYRIC_BILINGUAL_MODE = intPreferencesKey("lyric_bilingual_mode")
         val MINI_PLAYER_LYRICS = booleanPreferencesKey("mini_player_lyrics")
         val SEARCH_HISTORY_JSON = stringPreferencesKey("search_history_json")
         val PINNED_SEARCH_HISTORY_JSON = stringPreferencesKey("pinned_search_history_json")
@@ -254,6 +256,7 @@ class ServerConfigStore(private val context: Context) {
                 prefs[Keys.LYRIC_BOLD] ?: true, prefs[Keys.LYRIC_PREVIEW] ?: false),
             detailedRows = prefs[Keys.DETAILED_ROWS] ?: false,
             lyricAlignmentLeft = prefs[Keys.LYRIC_ALIGNMENT_LEFT] ?: false,
+            lyricBilingualMode = (prefs[Keys.LYRIC_BILINGUAL_MODE] ?: 0).coerceIn(0, 2),
             miniPlayerLyricsEnabled = prefs[Keys.MINI_PLAYER_LYRICS] ?: true,
             searchHistory = searchHistory,
             pinnedSearchHistory = pinnedSearchHistory,
@@ -424,6 +427,10 @@ class ServerConfigStore(private val context: Context) {
 
     suspend fun setLyricAlignmentLeft(leftAligned: Boolean) {
         context.heliumDataStore.edit { it[Keys.LYRIC_ALIGNMENT_LEFT] = leftAligned }
+    }
+
+    suspend fun setLyricBilingualMode(mode: Int) {
+        context.heliumDataStore.edit { it[Keys.LYRIC_BILINGUAL_MODE] = mode.coerceIn(0, 2) }
     }
 
     suspend fun setMiniPlayerLyricsEnabled(enabled: Boolean) {

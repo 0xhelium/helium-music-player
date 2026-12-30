@@ -55,6 +55,8 @@ enum class LibraryTab(val label: String) {
     STARRED("收藏")
 }
 
+private const val MIN_PULL_REFRESH_MS = 800L
+
 data class LibraryUiState(
     val selectedTab: LibraryTab = LibraryTab.TRACKS,
     val albumListType: AlbumListType = AlbumListType.RECENT,
@@ -70,6 +72,7 @@ data class LibraryUiState(
     val totalArtistCount: Int = 0,
     val totalPlaylistCount: Int = 0,
     val isLoading: Boolean = false,
+    val isRefreshing: Boolean = false,
     val isLoadingMoreTracks: Boolean = false,
     val isLoadingMoreAlbums: Boolean = false,
     val hasMoreTracks: Boolean = false,
@@ -676,30 +679,54 @@ class HeliumViewModel(
         }
     }
 
-    fun refreshLibrary(clearLocalCache: Boolean = true) {
+    fun refreshLibrary(clearLocalCache: Boolean = true, userInitiated: Boolean = false) {
         if (clearLocalCache) {
             localSource.clearCache()
             networkMonitor.clearLanCache()
         }
         refreshCacheSize()
-        loadLibrary(preferences.value, _libraryState.value.albumListType)
+        loadLibrary(preferences.value, _libraryState.value.albumListType, isUserRefresh = userInitiated)
     }
 
-    private fun loadLibrary(prefs: AppPreferences, albumListType: AlbumListType) {
+    private fun loadLibrary(
+        prefs: AppPreferences,
+        albumListType: AlbumListType,
+        isUserRefresh: Boolean = false
+    ) {
         libraryJob?.cancel()
         loadMoreTracksJob?.cancel()
         loadMoreAlbumsJob?.cancel()
         val generation = ++libraryLoadGeneration
-        _libraryState.update { it.copy(hasMoreTracks = false, isLoadingMoreTracks = false, trackOffsetsBySource = emptyMap()) }
+        val refreshStartNanos = System.nanoTime()
+        _libraryState.update {
+            it.copy(
+                isRefreshing = isUserRefresh,
+                hasMoreTracks = false,
+                isLoadingMoreTracks = false,
+                trackOffsetsBySource = emptyMap()
+            )
+        }
         val sourceChanged = lastLoadedSourceFilter != null && lastLoadedSourceFilter != prefs.selectedSourceFilter
         lastLoadedSourceFilter = prefs.selectedSourceFilter
 
         libraryJob = viewModelScope.launch {
+            suspend fun finishRefreshIndicator() {
+                if (!isUserRefresh) return
+                val elapsedMs = (System.nanoTime() - refreshStartNanos) / 1_000_000L
+                val remainingMs = MIN_PULL_REFRESH_MS - elapsedMs
+                if (remainingMs > 0L) {
+                    kotlinx.coroutines.delay(remainingMs)
+                }
+                if (generation == libraryLoadGeneration) {
+                    _libraryState.update { it.copy(isRefreshing = false) }
+                }
+            }
+
             // Pure Offline Mode: zero remote requests, show only local + downloaded + stream-cached tracks
             if (prefs.offlineModeEnabled) {
                 _libraryState.update {
                     it.copy(
-                        isLoading = true,
+                        isLoading = !isUserRefresh && it.tracks.isEmpty(),
                         isLoadingMoreTracks = false,
                         isLoadingMoreAlbums = false,
                         errors = emptyList()
@@ -737,6 +764,7 @@ class HeliumViewModel(
                         errors = emptyList()
                     )
                 }
+                finishRefreshIndicator()
                 return@launch
             }
 
@@ -858,6 +886,9 @@ class HeliumViewModel(
             }
             if (snapshot.errors.isEmpty()) {
                 configStore.setLastLibrarySyncMs(System.currentTimeMillis())
+            }
+            if (isUserRefresh) {
+                launch { finishRefreshIndicator() }
             }
             probeServerLatencies()
             refreshCacheSize()
@@ -1998,6 +2029,12 @@ class HeliumViewModel(
     fun setLyricAlignmentLeft(leftAligned: Boolean) {
         viewModelScope.launch {
             configStore.setLyricAlignmentLeft(leftAligned)
+        }
+    }
+
+    fun setLyricBilingualMode(mode: Int) {
+        viewModelScope.launch {
+            configStore.setLyricBilingualMode(mode)
         }
     }
 

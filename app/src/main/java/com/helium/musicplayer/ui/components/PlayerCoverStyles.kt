@@ -78,6 +78,20 @@ fun formatSpeedLabel(speed: Float): String {
     }
 }
 
+const val LYRIC_BILINGUAL_BOTH = 0
+const val LYRIC_BILINGUAL_ORIGINAL_ONLY = 1
+const val LYRIC_BILINGUAL_TRANSLATION_ONLY = 2
+
+fun LyricLine.primaryTextForMode(bilingualMode: Int): String = when (bilingualMode) {
+    LYRIC_BILINGUAL_TRANSLATION_ONLY -> secondaryText?.takeIf { it.isNotBlank() } ?: text
+    else -> text
+}
+
+fun LyricLine.secondaryTextForMode(bilingualMode: Int): String? = when (bilingualMode) {
+    LYRIC_BILINGUAL_BOTH -> secondaryText?.takeIf { it.isNotBlank() }
+    else -> null
+}
+
 @Composable
 fun StyledCoverArtView(
     appearance: LyricAppearance, left: Boolean, seek: (Long) -> Unit,
@@ -90,6 +104,7 @@ fun StyledCoverArtView(
     positionMsProvider: () -> Long = { positionMs },
     durationMs: Long = track.durationMs,
     lyricOffsetMs: Long,
+    bilingualMode: Int = LYRIC_BILINGUAL_BOTH,
     accentColor: Color,
     textColor: Color,
     subTextColor: Color,
@@ -139,6 +154,7 @@ fun StyledCoverArtView(
                 positionMsProvider = positionMsProvider,
                 durationMs = durationMs,
                 lyricOffsetMs = lyricOffsetMs,
+                bilingualMode = bilingualMode,
                 onTapCover = onTapCover,
                 modifier = modifier
             )
@@ -162,6 +178,7 @@ fun StyledCoverArtView(
                 positionMsProvider = positionMsProvider,
                 durationMs = durationMs,
                 lyricOffsetMs = lyricOffsetMs,
+                bilingualMode = bilingualMode,
                 textColor = textColor,
                 subTextColor = subTextColor,
                 accentColor = accentColor,
@@ -344,6 +361,7 @@ private fun ImmersiveCoverView(
     positionMsProvider: () -> Long,
     durationMs: Long,
     lyricOffsetMs: Long,
+    bilingualMode: Int = LYRIC_BILINGUAL_BOTH,
     onTapCover: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -404,7 +422,7 @@ private fun ImmersiveCoverView(
                 val cur = syncedLines[activeIdx]
                 val next = syncedLines.getOrNull(activeIdx + 1)
                 KaraokeLyricText(
-                    text = cur.text,
+                    text = cur.primaryTextForMode(bilingualMode),
                     progressProvider = {
                         computeLyricLineProgress(
                             line = cur,
@@ -420,7 +438,8 @@ private fun ImmersiveCoverView(
                     textAlign = TextAlign.Start,
                     maxLines = 2
                 )
-                val secondLine = cur.secondaryText?.takeIf { it.isNotBlank() } ?: next?.text
+                val secondLine = cur.secondaryTextForMode(bilingualMode)
+                    ?: next?.primaryTextForMode(bilingualMode)
                 if (!secondLine.isNullOrBlank()) {
                     Text(
                         text = secondLine,
@@ -567,6 +586,7 @@ private fun CdJewelCaseCoverView(
 private fun LyricsFirstStageCard(
     appearance: LyricAppearance, left: Boolean, seek: (Long) -> Unit,
     track: Track, syncedLines: List<LyricLine>, positionMsProvider: () -> Long, durationMs: Long, lyricOffsetMs: Long,
+    bilingualMode: Int = LYRIC_BILINGUAL_BOTH,
     textColor: Color, subTextColor: Color, accentColor: Color,
     onTapCover: () -> Unit, modifier: Modifier = Modifier
 ) {
@@ -602,7 +622,7 @@ private fun LyricsFirstStageCard(
                         if (i == active) {
                             val nextTs = syncedLines.getOrNull(i + 1)?.timestampMs
                             KaraokeLyricText(
-                                text = line.text,
+                                text = line.primaryTextForMode(bilingualMode),
                                 progressProvider = {
                                     computeLyricLineProgress(
                                         line = line,
@@ -618,7 +638,7 @@ private fun LyricsFirstStageCard(
                                 textAlign = align,
                                 maxLines = 1
                             )
-                        } else Text(line.text, fontSize = appearance.size.sp, textAlign = align, maxLines = 1,
+                        } else Text(line.primaryTextForMode(bilingualMode), fontSize = appearance.size.sp, textAlign = align, maxLines = 1,
                             overflow = TextOverflow.Ellipsis, color = textColor.copy(alpha = if (kotlin.math.abs(center - i) <= 1) 0.76f else 0.48f))
                     }
                 }

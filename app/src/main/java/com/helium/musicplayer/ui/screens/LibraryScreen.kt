@@ -254,7 +254,7 @@ fun LibraryScreen(
                 }
             }
         }
-        androidx.compose.material3.pulltorefresh.PullToRefreshBox(libraryState.isLoading, onRefresh, Modifier.fillMaxSize()) {
+        com.helium.musicplayer.ui.components.HeliumPullToRefreshBox(libraryState.isRefreshing, onRefresh, Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
 
             LazyRow(

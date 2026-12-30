@@ -5,7 +5,7 @@ import com.helium.musicplayer.ui.theme.musicSurface
 import androidx.compose.foundation.layout.offset
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import com.helium.musicplayer.ui.components.HeliumPullToRefreshBox
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.graphicsLayer
@@ -133,7 +133,7 @@ fun HomeScreen(
     val badgeState = when {
         preferences.offlineModeEnabled -> ConnectionBadgeState.OFFLINE_MODE
         enabledServers.isEmpty() -> ConnectionBadgeState.LOCAL_ONLY
-        libraryState.isLoading -> ConnectionBadgeState.SYNCING
+        libraryState.isLoading || libraryState.isRefreshing -> ConnectionBadgeState.SYNCING
         !isNetworkOnline || libraryState.errors.isNotEmpty() || (primaryHealth != null && !primaryHealth.isReachable) ->
             ConnectionBadgeState.INTERRUPTED
         else -> ConnectionBadgeState.CONNECTED
@@ -275,8 +275,8 @@ fun HomeScreen(
             )
         }
 
-        PullToRefreshBox(
-            isRefreshing = libraryState.isLoading,
+        HeliumPullToRefreshBox(
+            isRefreshing = libraryState.isRefreshing,
             onRefresh = onRefresh,
             modifier = Modifier.fillMaxSize()
         ) {
@@ -538,7 +538,7 @@ fun HomeScreen(
             primaryServer = primaryServer,
             serverHealth = primaryHealth,
             lastSyncMs = preferences.lastLibrarySyncMs,
-            isSyncing = libraryState.isLoading,
+            isSyncing = libraryState.isLoading || libraryState.isRefreshing,
             offlineModeEnabled = preferences.offlineModeEnabled,
             errorDetail = libraryState.errors.firstOrNull() ?: primaryHealth?.errorSummary,
             onSyncNow = { onRefresh() },

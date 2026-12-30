@@ -869,7 +869,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                         onOpenSearch = { openSearch() },
                                         onOpenSettings = { pushRoute(SubRoute.Settings) },
                                         onOpenRecentPlays = { pushRoute(SubRoute.RecentPlays) },
-                                        onRefresh = { viewModel.refreshLibrary(clearLocalCache = true) },
+                                        onRefresh = { viewModel.refreshLibrary(clearLocalCache = true, userInitiated = true) },
                                         onProbeLatency = { viewModel.probeServerLatencies() },
                                         onToggleOfflineMode = { viewModel.setOfflineModeEnabled(it) },
                                         onNavigateLibraryTab = { libTab ->
@@ -918,7 +918,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                         onOpenSearch = { openSearch() },
                                         onEnsureArtistAvatar = { viewModel.ensureArtistAvatarEnriched(it) },
                                         onRequestLocalPermission = { requestPermissions() },
-                                        onRefresh = { viewModel.refreshLibrary(clearLocalCache = true) },
+                                        onRefresh = { viewModel.refreshLibrary(clearLocalCache = true, userInitiated = true) },
                                         onLoadMoreTracks = { viewModel.loadMoreTracks() },
                                         onLoadMoreAlbums = { viewModel.loadMoreAlbums() },
                                         onSelectSourceFilter = { viewModel.selectSourceFilter(it) },
@@ -1248,6 +1248,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                     pendingMix = pendingMix, cancelMix = viewModel::cancelMix,
                     lyricAppearance = preferences.lyricAppearance,
                     lyricAlignmentLeft = preferences.lyricAlignmentLeft,
+                    lyricBilingualMode = preferences.lyricBilingualMode,
                     metadataEnrichEnabled = preferences.metadataEnrichEnabled,
                     onSelectCoverStyle = { viewModel.setPlayerCoverStyle(it) },
                     onSelectPlaybackSpeed = { viewModel.setPlaybackSpeed(it) },
@@ -1284,6 +1285,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                     onToggleLyricAlignment = {
                         viewModel.setLyricAlignmentLeft(!preferences.lyricAlignmentLeft)
                     },
+                    onSelectLyricBilingualMode = { viewModel.setLyricBilingualMode(it) },
                     onTranslateLyrics = { viewModel.translateCurrentLyrics() },
                     onToggleAutoplay = { viewModel.setAutoplayEnabled(it) },
                     onFeedback = { viewModel.showBanner(it) },

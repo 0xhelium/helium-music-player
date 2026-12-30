@@ -139,6 +139,9 @@ import com.helium.musicplayer.ui.components.SourceChipBadge
 import com.helium.musicplayer.ui.components.StyledCoverArtView
 import com.helium.musicplayer.ui.components.formatDuration
 import com.helium.musicplayer.ui.components.formatSpeedLabel
+import com.helium.musicplayer.ui.components.LYRIC_BILINGUAL_BOTH
+import com.helium.musicplayer.ui.components.primaryTextForMode
+import com.helium.musicplayer.ui.components.secondaryTextForMode
 import com.moriafly.salt.ui.Button
 import com.moriafly.salt.ui.ButtonType
 import com.moriafly.salt.ui.ItemDivider
@@ -162,6 +165,7 @@ fun NowPlayingScreen(
     coverStyle: PlayerCoverStyle = PlayerCoverStyle.CLASSIC,
     lyricAppearance: com.helium.musicplayer.data.LyricAppearance,
     lyricAlignmentLeft: Boolean = false,
+    lyricBilingualMode: Int = LYRIC_BILINGUAL_BOTH,
     metadataEnrichEnabled: Boolean = true,
     onSelectCoverStyle: (PlayerCoverStyle) -> Unit = {},
     onSelectPlaybackSpeed: (Float) -> Unit = {},
@@ -179,6 +183,7 @@ fun NowPlayingScreen(
     onSearchLyricsCandidates: suspend (title: String, artist: String) -> List<com.helium.musicplayer.data.metadata.LyricsCandidate> = { _, _ -> emptyList() },
     onApplyManualLyrics: (trackId: String, syncedLrc: String?, plainText: String?, sourceName: String) -> Unit = { _, _, _, _ -> },
     onToggleLyricAlignment: () -> Unit = {},
+    onSelectLyricBilingualMode: (Int) -> Unit = {},
     onTranslateLyrics: () -> Unit = {},
     onToggleAutoplay: (Boolean) -> Unit = {},
     onFeedback: (String) -> Unit = {},
@@ -637,11 +642,13 @@ fun NowPlayingScreen(
                         durationMs = playbackState.durationMs,
                         lyricOffsetMs = playbackState.lyricOffsetMs,
                         appearance = lyricAppearance, leftAligned = lyricAlignmentLeft,
+                        bilingualMode = lyricBilingualMode,
                         immersiveDark = false,
                         onSeekTo = onSeekTo,
                         onAdjustOffset = onAdjustLyricOffset,
                         onResetOffset = onResetLyricOffset,
                         onToggleAlignment = onToggleLyricAlignment,
+                        onSelectBilingualMode = onSelectLyricBilingualMode,
                         onTranslateLyrics = onTranslateLyrics,
                         onOpenPoster = { showPosterSheet = true },
                         onOpenLyricsPicker = { showLyricsPickerSheet = true },
@@ -797,7 +804,7 @@ fun NowPlayingScreen(
                                         val nextLine = syncedLines.getOrNull(activeLyricIndex + 1)
                                         if (curLine != null) {
                                             com.helium.musicplayer.ui.components.KaraokeLyricText(
-                                                text = curLine.text,
+                                                text = curLine.primaryTextForMode(lyricBilingualMode),
                                                 progressProvider = {
                                                     computeLyricLineProgress(
                                                         line = curLine,
@@ -813,7 +820,7 @@ fun NowPlayingScreen(
                                                 textAlign = TextAlign.Center,
                                                 maxLines = 2
                                             )
-                                            curLine.secondaryText?.takeIf { it.isNotBlank() }?.let { zh ->
+                                            curLine.secondaryTextForMode(lyricBilingualMode)?.let { zh ->
                                                 Text(
                                                     text = zh,
                                                     color = Color.White.copy(alpha = 0.72f),
@@ -826,7 +833,7 @@ fun NowPlayingScreen(
                                         }
                                         if (nextLine != null) {
                                             Text(
-                                                text = nextLine.text,
+                                                text = nextLine.primaryTextForMode(lyricBilingualMode),
                                                 color = Color.White.copy(alpha = 0.42f),
                                                 fontSize = 21.sp,
                                                 fontWeight = FontWeight.SemiBold,
@@ -845,7 +852,9 @@ fun NowPlayingScreen(
                                 }
                             } else {
                                 val preview = if (lyricAppearance.preview && coverStyle != PlayerCoverStyle.LYRICS_FIRST)
-                                    com.helium.musicplayer.ui.components.miniLyric(syncedLines.getOrNull(activeLyricIndex)?.text) else null
+                                    com.helium.musicplayer.ui.components.miniLyric(
+                                        syncedLines.getOrNull(activeLyricIndex)?.primaryTextForMode(lyricBilingualMode)
+                                    ) else null
                                 AnimatedContent(
                                     modifier = Modifier.padding(bottom = if (lyricAppearance.preview && coverStyle != PlayerCoverStyle.LYRICS_FIRST) 32.dp else 0.dp),
                                     targetState = track to coverStyle,
@@ -878,6 +887,7 @@ fun NowPlayingScreen(
                                         positionMsProvider = { smoothPositionState.value },
                                         durationMs = playbackState.durationMs,
                                         lyricOffsetMs = playbackState.lyricOffsetMs,
+                                        bilingualMode = lyricBilingualMode,
                                         accentColor = SaltTheme.colors.highlight,
                                         textColor = SaltTheme.colors.text,
                                         subTextColor = SaltTheme.colors.subText,
@@ -902,11 +912,13 @@ fun NowPlayingScreen(
                             durationMs = playbackState.durationMs,
                             lyricOffsetMs = playbackState.lyricOffsetMs,
                             appearance = lyricAppearance, leftAligned = lyricAlignmentLeft,
+                            bilingualMode = lyricBilingualMode,
                             immersiveDark = isImmersivePortrait,
                             onSeekTo = onSeekTo,
                             onAdjustOffset = onAdjustLyricOffset,
                             onResetOffset = onResetLyricOffset,
                             onToggleAlignment = onToggleLyricAlignment,
+                            onSelectBilingualMode = onSelectLyricBilingualMode,
                             onTranslateLyrics = onTranslateLyrics,
                             onOpenPoster = { showPosterSheet = true },
                             onOpenLyricsPicker = { showLyricsPickerSheet = true },
@@ -1101,6 +1113,7 @@ fun NowPlayingScreen(
                 inactiveColor = if (isImmersivePortrait) Color.White.copy(alpha = 0.24f) else SaltTheme.colors.text.copy(alpha = .21f),
                 bubbleBgColor = if (isImmersivePortrait) Color.Black.copy(alpha = 0.82f) else SaltTheme.colors.highlight,
                 bubbleFgColor = if (isImmersivePortrait) Color.White else SaltTheme.colors.onHighlight,
+                bilingualMode = lyricBilingualMode,
                 onSeekTo = onSeekTo,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -1788,11 +1801,13 @@ private fun LyricsPanel(
     lyricOffsetMs: Long,
     appearance: com.helium.musicplayer.data.LyricAppearance,
     leftAligned: Boolean,
+    bilingualMode: Int = LYRIC_BILINGUAL_BOTH,
     immersiveDark: Boolean = false,
     onSeekTo: (Long) -> Unit,
     onAdjustOffset: (Long) -> Unit,
     onResetOffset: () -> Unit,
     onToggleAlignment: () -> Unit,
+    onSelectBilingualMode: (Int) -> Unit = {},
     onTranslateLyrics: () -> Unit,
     onOpenPoster: () -> Unit,
     onOpenLyricsPicker: () -> Unit = {},
@@ -1802,7 +1817,6 @@ private fun LyricsPanel(
     val haptic = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
     var showLyricOptionsSheet by remember { mutableStateOf(false) }
-    var bilingualMode by remember { mutableStateOf(0) } // 0=双语, 1=仅原文, 2=仅译文
     val hasBilingual = remember(lyrics) {
         lyrics?.syncedLines?.any { !it.secondaryText.isNullOrBlank() } == true
     }
@@ -2169,7 +2183,7 @@ private fun LyricsPanel(
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
                             .background(if (immersiveDark) Color.White.copy(alpha = 0.16f) else SaltTheme.colors.highlight.copy(alpha = 0.16f))
-                            .clickable { bilingualMode = (bilingualMode + 1) % 3 }
+                            .clickable { onSelectBilingualMode((bilingualMode + 1) % 3) }
                             .padding(horizontal = 9.dp, vertical = 5.dp),
                         contentAlignment = Alignment.Center
                     ) {

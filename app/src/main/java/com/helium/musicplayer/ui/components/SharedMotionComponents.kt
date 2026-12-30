@@ -185,6 +185,7 @@ fun WaveformSeekBar(
     inactiveColor: Color,
     bubbleBgColor: Color,
     bubbleFgColor: Color,
+    bilingualMode: Int = LYRIC_BILINGUAL_BOTH,
     onSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -279,14 +280,14 @@ fun WaveformSeekBar(
                     }
                     if (previewLyric != null && previewLyric.text.isNotBlank()) {
                         Text(
-                            text = previewLyric.text,
+                            text = previewLyric.primaryTextForMode(bilingualMode),
                             color = pillFg.copy(alpha = 0.92f),
                             fontSize = 11.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center
                         )
-                        previewLyric.secondaryText?.takeIf { it.isNotBlank() }?.let { trans ->
+                        previewLyric.secondaryTextForMode(bilingualMode)?.let { trans ->
                             Text(
                                 text = trans,
                                 color = pillFg.copy(alpha = 0.72f),
