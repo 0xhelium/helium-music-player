@@ -209,6 +209,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
     var openingDrag by remember { mutableFloatStateOf(0f) }
     var requestQueue by remember { mutableStateOf(false) }
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
+    var lyricsKeepScreenOnRequested by remember { mutableStateOf(false) }
     var dismissedNowPlayingByGesture by remember { mutableStateOf(false) }
     var nowPlayingDismissFraction by remember { mutableFloatStateOf(0f) }
     var showAiPlaylistSheet by remember { mutableStateOf(false) }
@@ -313,6 +314,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
     LaunchedEffect(showNowPlaying) {
         if (!showNowPlaying) {
             nowPlayingDismissFraction = 0f
+            lyricsKeepScreenOnRequested = false
         }
     }
 
@@ -391,6 +393,47 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                     isAppearanceLightStatusBars = !darkPage && !photoHeader
                     isAppearanceLightNavigationBars = !darkPage
                 }
+            }
+        }
+        val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        var isAppResumed by remember(lifecycleOwner) {
+            mutableStateOf(
+                lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+            )
+        }
+        androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, _ ->
+                isAppResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(
+                    androidx.lifecycle.Lifecycle.State.RESUMED
+                )
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+        val hasGlobalOverlay = requestQueue ||
+            specsDialogTrack != null ||
+            picker != null ||
+            showAiPlaylistSheet ||
+            saveList != null ||
+            showMonthlyReport ||
+            (updateState.showDialog && updateState.updateInfo != null)
+        val shouldKeepScreenOn = isAppResumed &&
+            showNowPlaying &&
+            playbackState.isPlaying &&
+            lyricsKeepScreenOnRequested &&
+            !hasGlobalOverlay
+        val rootView = androidx.compose.ui.platform.LocalView.current
+        androidx.compose.runtime.DisposableEffect(rootView, shouldKeepScreenOn) {
+            val win = (context as? android.app.Activity)?.window
+            rootView.keepScreenOn = false
+            if (shouldKeepScreenOn) {
+                win?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                win?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+            onDispose {
+                rootView.keepScreenOn = false
+                win?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
         }
         Box(
@@ -1288,6 +1331,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                     onSelectLyricBilingualMode = { viewModel.setLyricBilingualMode(it) },
                     onTranslateLyrics = { viewModel.translateCurrentLyrics() },
                     onToggleAutoplay = { viewModel.setAutoplayEnabled(it) },
+                    onKeepScreenOnChanged = { lyricsKeepScreenOnRequested = it },
                     onFeedback = { viewModel.showBanner(it) },
                     onDismissDragFraction = { nowPlayingDismissFraction = it },
                     onGestureDismiss = {

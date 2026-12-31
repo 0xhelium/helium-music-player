@@ -153,6 +153,21 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal fun shouldKeepScreenOnForLyrics(
+    isNowPlayingOpen: Boolean,
+    isLandscape: Boolean,
+    isOnLyricsPage: Boolean,
+    isPlaying: Boolean,
+    hasLyrics: Boolean,
+    hasOverlayOpen: Boolean
+): Boolean =
+    isNowPlayingOpen &&
+        !isLandscape &&
+        isOnLyricsPage &&
+        isPlaying &&
+        hasLyrics &&
+        !hasOverlayOpen
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NowPlayingScreen(
@@ -186,6 +201,7 @@ fun NowPlayingScreen(
     onSelectLyricBilingualMode: (Int) -> Unit = {},
     onTranslateLyrics: () -> Unit = {},
     onToggleAutoplay: (Boolean) -> Unit = {},
+    onKeepScreenOnChanged: (Boolean) -> Unit = {},
     onFeedback: (String) -> Unit = {},
     onDismissDragFraction: (Float) -> Unit = {},
     onGestureDismiss: (() -> Unit)? = null,
@@ -245,6 +261,7 @@ fun NowPlayingScreen(
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showCoverPickerSheet by remember { mutableStateOf(false) }
     var showLyricsPickerSheet by remember { mutableStateOf(false) }
+    var showLyricOptionsSheet by remember { mutableStateOf(false) }
 
     val reducedMotion = rememberReducedMotionEnabled()
 
@@ -274,15 +291,19 @@ fun NowPlayingScreen(
     val coverCacheKey = track?.coverArtKey?.let { "cover:${track.sourceId}:$it" }
 
     val syncedLines = playbackState.lyrics?.syncedLines.orEmpty()
-    val viewForLyrics = androidx.compose.ui.platform.LocalView.current
-    val reading = (isLandscape || showLyrics || coverStyle == PlayerCoverStyle.LYRICS_FIRST) &&
-        playbackState.lyrics?.isEmpty == false && !showQueueSheet && !showMoreSheet &&
-        !showSleepSheet && !showEqSheet && !showSpecsDialog && !showPosterSheet &&
-        !showStyleSheet && !showSpeedSheet && !showCoverPickerSheet && !showLyricsPickerSheet
-    if (reading) androidx.compose.runtime.DisposableEffect(viewForLyrics) {
-        val previous = viewForLyrics.keepScreenOn
-        viewForLyrics.keepScreenOn = true
-        onDispose { viewForLyrics.keepScreenOn = previous }
+    val keepScreenOnForLyrics = shouldKeepScreenOnForLyrics(
+        isNowPlayingOpen = true,
+        isLandscape = isLandscape,
+        isOnLyricsPage = showLyrics,
+        isPlaying = playbackState.isPlaying,
+        hasLyrics = playbackState.lyrics?.isEmpty == false,
+        hasOverlayOpen = showQueueSheet || showMoreSheet || showSleepSheet || showEqSheet ||
+            showSpecsDialog || showPosterSheet || showStyleSheet || showSpeedSheet ||
+            showCoverPickerSheet || showLyricsPickerSheet || showLyricOptionsSheet
+    )
+    androidx.compose.runtime.DisposableEffect(keepScreenOnForLyrics) {
+        onKeepScreenOnChanged(keepScreenOnForLyrics)
+        onDispose { onKeepScreenOnChanged(false) }
     }
     val smoothPositionState = rememberSmoothPlaybackPositionMs(
         positionMs = playbackState.positionMs,
@@ -653,6 +674,7 @@ fun NowPlayingScreen(
                         onOpenPoster = { showPosterSheet = true },
                         onOpenLyricsPicker = { showLyricsPickerSheet = true },
                         onOpenCoverPicker = { showCoverPickerSheet = true },
+                        onLyricOptionsOpenChanged = { showLyricOptionsSheet = it },
                         onSwitchToCover = {}
                     )
                 }
@@ -923,6 +945,7 @@ fun NowPlayingScreen(
                             onOpenPoster = { showPosterSheet = true },
                             onOpenLyricsPicker = { showLyricsPickerSheet = true },
                             onOpenCoverPicker = { showCoverPickerSheet = true },
+                            onLyricOptionsOpenChanged = { showLyricOptionsSheet = it },
                             onSwitchToCover = {
                                 coroutineScope.launch { pagerState.animateScrollToPage(0) }
                             }
@@ -1812,11 +1835,16 @@ private fun LyricsPanel(
     onOpenPoster: () -> Unit,
     onOpenLyricsPicker: () -> Unit = {},
     onOpenCoverPicker: () -> Unit = {},
+    onLyricOptionsOpenChanged: (Boolean) -> Unit = {},
     onSwitchToCover: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
     var showLyricOptionsSheet by remember { mutableStateOf(false) }
+    androidx.compose.runtime.DisposableEffect(showLyricOptionsSheet) {
+        onLyricOptionsOpenChanged(showLyricOptionsSheet)
+        onDispose { onLyricOptionsOpenChanged(false) }
+    }
     val hasBilingual = remember(lyrics) {
         lyrics?.syncedLines?.any { !it.secondaryText.isNullOrBlank() } == true
     }
