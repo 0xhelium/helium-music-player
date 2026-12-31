@@ -22,8 +22,8 @@ android {
         applicationId = "com.helium.musicplayer"
         minSdk = 26
         targetSdk = 36
-        versionCode = 29
-        versionName = "1.5.2"
+        versionCode = 30
+        versionName = "1.5.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
